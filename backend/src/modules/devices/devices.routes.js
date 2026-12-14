@@ -8,7 +8,7 @@ import { requirePermission } from '../../middleware/authorize.js';
 import { validate } from '../../middleware/common.js';
 import { audit, tenantActor } from '../../services/audit.service.js';
 import { ONLINE_WINDOW_MS, reprocessUnmapped } from '../../services/biometric/adms.js';
-import { asyncHandler, ok, created } from '../../utils/http.js';
+import { asyncHandler, ok, created, patchOf } from '../../utils/http.js';
 import { Conflict, NotFound } from '../../utils/errors.js';
 
 export const devicesRouter = Router();
@@ -57,7 +57,7 @@ devicesRouter.post('/', requirePermission('devices:manage'), validate({ body: de
   return created(res, view(d));
 }));
 
-devicesRouter.patch('/:id', requirePermission('devices:manage'), validate({ ...idParam, body: deviceBody.omit({ serialNumber: true }).partial().extend({ status: z.enum(['ACTIVE', 'DISABLED']).optional() }) }), asyncHandler(async (req, res) => {
+devicesRouter.patch('/:id', requirePermission('devices:manage'), validate({ ...idParam, body: patchOf(deviceBody.omit({ serialNumber: true })).extend({ status: z.enum(['ACTIVE', 'DISABLED']).optional() }) }), asyncHandler(async (req, res) => {
   const d = await req.tx(async (t) => {
     const row = await app.AttendanceDevice.findOne({ where: { id: req.params.id, deletedAt: null }, transaction: t });
     if (!row) throw NotFound('Device');

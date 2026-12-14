@@ -42,3 +42,11 @@ export const pageMeta = ({ page, pageSize }, total) => ({
 /** Case-insensitive search across columns. Input is parameterised by Sequelize. */
 export const searchWhere = (search, columns) =>
   search ? { [Op.or]: columns.map((c) => ({ [c]: { [Op.iLike]: `%${search.replace(/[%_\\]/g, '\\$&')}%` } })) } : {};
+
+/**
+ * Schema for a PATCH body: every field optional and no defaults. `schema.partial()` keeps `.default()` values,
+ * so a PATCH that sends one field would silently reset every defaulted field it did not send
+ * (e.g. editing a shift's start time reset its weekly offs and default flag).
+ */
+export const patchOf = (schema) => schema.extend(Object.fromEntries(Object.entries(schema.shape)
+  .filter(([, v]) => v instanceof z.ZodDefault).map(([k, v]) => [k, v.unwrap()]))).partial();

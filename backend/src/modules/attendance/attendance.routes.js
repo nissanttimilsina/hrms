@@ -7,7 +7,7 @@ import { validate } from '../../middleware/common.js';
 import { recordInScope } from '../../services/rbac.service.js';
 import { audit, tenantActor } from '../../services/audit.service.js';
 import { localDate } from '../../services/hr/calendar.js';
-import { getPolicy, scheduleFor, compute, haversineM, scopedEmployeeIds, dailyRegister, rangeSummary, DEFAULT_POLICY } from '../../services/hr/attendance.js';
+import { getPolicy, scheduleFor, compute, haversineM, scopedEmployeeIds, dailyRegister, rangeSummary, recomputeDay, DEFAULT_POLICY } from '../../services/hr/attendance.js';
 import { notifyUsers, userIdForEmployee, usersWithPermission } from '../../services/hr/notify.js';
 import { asyncHandler, ok, created } from '../../utils/http.js';
 import { BadRequest, Conflict, Forbidden, NotFound } from '../../utils/errors.js';
@@ -241,6 +241,7 @@ attendanceRouter.put('/policy', requirePermission('attendance:configure'), valid
     const [row] = await app.TenantSetting.findOrCreate({ where: { key: 'attendance.policy' }, defaults: { tenantId: req.auth.tenantId, value: next }, transaction: t });
     await row.update({ value: next }, { transaction: t });
     await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'attendance.policy_update', before: current, after: next, req });
+    await recomputeDay(t, req.auth.ctx.tenant.timezone);
     return next;
   });
   return ok(res, value);

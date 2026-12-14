@@ -5,9 +5,10 @@ import { requirePermission } from '../../middleware/authorize.js';
 import { validate } from '../../middleware/common.js';
 import { assertWithinLimit } from '../../services/subscription.service.js';
 import { audit, tenantActor } from '../../services/audit.service.js';
-import { asyncHandler, ok, created, listQuery, paginate, pageMeta, searchWhere } from '../../utils/http.js';
+import { asyncHandler, ok, created, listQuery, paginate, pageMeta, searchWhere, patchOf } from '../../utils/http.js';
 import { NotFound, Conflict } from '../../utils/errors.js';
 import { Op } from 'sequelize';
+import { recomputeDay } from '../../services/hr/attendance.js';
 
 export const organizationRouter = Router();
 const idParam = { params: z.object({ id: z.string().uuid() }) };
@@ -154,17 +155,20 @@ organizationRouter.post('/shifts', requirePermission('shifts:create'), validate(
   const s = await req.tx(async (t) => {
     if (req.body.isDefault) await app.Shift.update({ isDefault: false }, { where: { isDefault: true }, transaction: t });
     const r = await app.Shift.create({ ...req.body, tenantId: req.auth.tenantId }, { transaction: t });
+    if (req.body.isDefault) await recomputeDay(t, req.auth.ctx.tenant.timezone);
     await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'shift.create', entityType: 'shift', entityId: r.id, after: req.body, req });
     return r;
   });
   return created(res, s);
 }));
-organizationRouter.patch('/shifts/:id', requirePermission('shifts:edit'), validate({ ...idParam, body: shiftBody.partial() }), asyncHandler(async (req, res) => {
+organizationRouter.patch('/shifts/:id', requirePermission('shifts:edit'), validate({ ...idParam, body: patchOf(shiftBody) }), asyncHandler(async (req, res) => {
   const s = await req.tx(async (t) => {
     const r = await app.Shift.findByPk(req.params.id, { transaction: t });
     if (!r) throw NotFound('Shift');
     if (req.body.isDefault) await app.Shift.update({ isDefault: false }, { where: { isDefault: true, id: { [Op.ne]: r.id } }, transaction: t });
-    return r.update(req.body, { transaction: t });
+    await r.update(req.body, { transaction: t });
+    await recomputeDay(t, req.auth.ctx.tenant.timezone); // today's punches follow the new hours
+    return r;
   });
   return ok(res, s);
 }));
@@ -172,6 +176,7 @@ organizationRouter.post('/shifts/:id/assign', requirePermission('shifts:manage')
   const n = await req.tx(async (t) => {
     if (!(await app.Shift.count({ where: { id: req.params.id, deletedAt: null }, transaction: t }))) throw NotFound('Shift');
     const [count] = await app.Employee.update({ shiftId: req.params.id }, { where: { id: req.body.employeeIds }, transaction: t });
+    await recomputeDay(t, req.auth.ctx.tenant.timezone);
     await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'shift.assign', entityType: 'shift', entityId: req.params.id, after: { employees: req.body.employeeIds.length }, req });
     return count;
   });

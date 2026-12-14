@@ -14,7 +14,7 @@ import { revokeAllForUser } from '../../services/auth.service.js';
 import { audit, platformActor } from '../../services/audit.service.js';
 import { enqueueEmail } from '../../jobs/queues.js';
 import { env } from '../../config/env.js';
-import { asyncHandler, ok, created, listQuery, paginate, pageMeta, searchWhere } from '../../utils/http.js';
+import { asyncHandler, ok, created, listQuery, paginate, pageMeta, searchWhere, patchOf } from '../../utils/http.js';
 import { NotFound, BadRequest, Conflict } from '../../utils/errors.js';
 
 /** Super Admin: dashboard, CRM, CMS, billing, coupons, support, settings, staff. Mounted under /admin (already authenticated). */
@@ -203,7 +203,7 @@ commercialAdminRouter.post('/cms', can('cms:manage'), validate({ body: cmsBody }
   await audit({ actor: platformActor(req), action: 'cms.create', entityType: 'cms', entityId: e.id, after: { type: e.type, slug: e.slug, status: e.status }, req });
   return created(res, e);
 }));
-commercialAdminRouter.patch('/cms/:id', can('cms:manage'), validate({ ...idParam, body: cmsBody.partial() }), asyncHandler(async (req, res) => {
+commercialAdminRouter.patch('/cms/:id', can('cms:manage'), validate({ ...idParam, body: patchOf(cmsBody) }), asyncHandler(async (req, res) => {
   const e = await sys.CmsEntry.findByPk(req.params.id);
   if (!e) throw NotFound('Entry');
   await e.update(req.body);

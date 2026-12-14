@@ -80,3 +80,4 @@ describe('Monthly attendance summary and payroll agree', () => {
     assert.equal(item.taxDetail.paidDays, item.attendance.calendarDays - 1.5);
   });
 });
+

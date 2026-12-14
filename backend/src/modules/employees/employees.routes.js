@@ -15,7 +15,7 @@ import { storage } from '../../services/storage.service.js';
 import { localDate } from '../../services/hr/calendar.js';
 import { enqueueEmail } from '../../jobs/queues.js';
 import { randomToken, sha256 } from '../../utils/crypto.js';
-import { asyncHandler, ok, created, listQuery, paginate, pageMeta, searchWhere } from '../../utils/http.js';
+import { asyncHandler, ok, created, listQuery, paginate, pageMeta, searchWhere, patchOf } from '../../utils/http.js';
 import { NotFound, Forbidden, BadRequest, Conflict, ValidationError } from '../../utils/errors.js';
 
 export const employeesRouter = Router();
@@ -163,7 +163,7 @@ employeesRouter.post('/', requirePermission('employees:create'), validate({ body
   return created(res, presentEmployee(emp, true));
 }));
 
-employeesRouter.patch('/:id', requirePermission('employees:edit'), validate({ ...idParam, body: body.partial().omit({ employeeCode: true }).extend({ effectiveOn: z.string().date().optional(), changeNote: z.string().max(300).optional() }) }),
+employeesRouter.patch('/:id', requirePermission('employees:edit'), validate({ ...idParam, body: patchOf(body).omit({ employeeCode: true }).extend({ effectiveOn: z.string().date().optional(), changeNote: z.string().max(300).optional() }) }),
   asyncHandler(async (req, res) => {
     const { effectiveOn, changeNote, ...patch } = req.body;
     const emp = await req.tx(async (t) => {

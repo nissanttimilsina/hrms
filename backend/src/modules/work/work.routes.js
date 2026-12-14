@@ -12,7 +12,7 @@ import {
   TASK_STATUSES, OPEN, PRIORITIES, employeeIdsInScope, wideScopes, loadEmployee, taskAbilities, label, nextTaskNumber,
   logActivity, recomputeLoggedHours, reviewerUserIds, notifyTaskPeople, performance, weeklyTrend,
 } from '../../services/work.service.js';
-import { asyncHandler, ok, created, pageMeta } from '../../utils/http.js';
+import { asyncHandler, ok, created, pageMeta, patchOf } from '../../utils/http.js';
 import { NotFound, Forbidden, BadRequest, Conflict } from '../../utils/errors.js';
 
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -330,7 +330,7 @@ projectsRouter.post('/', requirePermission('projects:create'), validate({ body: 
   });
   return created(res, p);
 }));
-projectsRouter.patch('/:id', requirePermission('projects:edit'), validate({ ...idParam, body: projectBody.partial().strict() }), asyncHandler(async (req, res) => {
+projectsRouter.patch('/:id', requirePermission('projects:edit'), validate({ ...idParam, body: patchOf(projectBody) }), asyncHandler(async (req, res) => {
   const p = await req.tx(async (t) => {
     const row = await app.Project.findOne({ where: { id: req.params.id, deletedAt: null }, transaction: t });
     if (!row) throw NotFound('Project');

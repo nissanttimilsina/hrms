@@ -90,6 +90,26 @@ export function compute({ clockIn, clockOut }, sch, policy, tz) {
   return out;
 }
 
+/**
+ * Re-apply the current shift and rules to the records of one day (default: today). Called when a shift or the
+ * attendance rules change, so people who already clocked in today are judged by the new hours, not the old ones.
+ * Past days are left as they were.
+ */
+export async function recomputeDay(t, tz, date = localDate(new Date(), tz)) {
+  const policy = await getPolicy(t);
+  const records = await app.AttendanceRecord.findAll({ where: { workDate: date }, transaction: t });
+  if (!records.length) return 0;
+  const cal = await loadCalendar(t, { from: date, to: date, policy });
+  const emps = await app.Employee.findAll({ where: { id: records.map((r) => r.employeeId) }, attributes: ['id', 'branchId', 'shiftId'], transaction: t });
+  for (const r of records) {
+    const e = emps.find((x) => x.id === r.employeeId);
+    if (!e || !r.clockIn) continue;
+    Object.assign(r, compute(r, cal.scheduleOn(e, date), policy, tz));
+    await r.save({ transaction: t });
+  }
+  return records.length;
+}
+
 export const haversineM = (a, b) => {
   const R = 6_371_000; const rad = (x) => (x * Math.PI) / 180;
   const dLat = rad(b.lat - a.lat); const dLng = rad(b.lng - a.lng);

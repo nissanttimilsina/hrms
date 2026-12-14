@@ -12,7 +12,7 @@ import { bsMonthRange, fiscalYear, fiscalYearRange, BS_MONTHS, localDate } from 
 import { getPolicy, rangeSummary } from '../../services/hr/attendance.js';
 import { calculateItem } from '../../services/hr/payroll-calc.js';
 import { notifyUsers, usersWithPermission } from '../../services/hr/notify.js';
-import { asyncHandler, ok, created } from '../../utils/http.js';
+import { asyncHandler, ok, created, patchOf } from '../../utils/http.js';
 import { BadRequest, Conflict, Forbidden, NotFound } from '../../utils/errors.js';
 
 export const payrollRouter = Router();
@@ -41,7 +41,7 @@ payrollRouter.get('/components', requirePermission('payroll:view'), asyncHandler
 const compBody = z.object({ code: z.string().trim().toUpperCase().regex(/^[A-Z0-9_]{1,20}$/), name: z.string().trim().min(2).max(80), kind: z.enum(['EARNING', 'DEDUCTION']), taxable: z.boolean().default(true), prorated: z.boolean().default(true), isActive: z.boolean().default(true), sortOrder: z.number().int().default(0) }).strict();
 payrollRouter.post('/components', requirePermission('payroll:configure'), validate({ body: compBody }), asyncHandler(async (req, res) =>
   created(res, await req.tx((t) => app.SalaryComponent.create({ ...req.body, tenantId: req.auth.tenantId }, { transaction: t })))));
-payrollRouter.patch('/components/:id', requirePermission('payroll:configure'), validate({ ...idParam, body: compBody.omit({ code: true, kind: true }).partial() }), asyncHandler(async (req, res) => {
+payrollRouter.patch('/components/:id', requirePermission('payroll:configure'), validate({ ...idParam, body: patchOf(compBody.omit({ code: true, kind: true })) }), asyncHandler(async (req, res) => {
   const c = await req.tx(async (t) => { const r = await app.SalaryComponent.findByPk(req.params.id, { transaction: t }); if (!r) throw NotFound('Component'); return r.update(req.body, { transaction: t }); });
   return ok(res, c);
 }));
