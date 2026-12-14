@@ -119,7 +119,7 @@ attendanceRouter.get('/summary', requirePermission('attendance:view'), validate(
   });
   if (format === 'csv') {
     if (!req.auth.grants.has('attendance:export')) throw Forbidden(undefined, 'FORBIDDEN', { permission: 'attendance:export' });
-    const cols = ['code', 'name', 'workingDays', 'present', 'late', 'halfDay', 'absent', 'paidLeave', 'unpaidLeave', 'holidays', 'weeklyOffs', 'lateMinutes', 'overtimeMinutes'];
+    const cols = ['code', 'name', 'workingDays', 'present', 'halfDayLeave', 'fullDayLeave', 'paidLeave', 'unpaidLeave', 'absent', 'halfDay', 'holidays', 'weeklyOffs', 'late', 'lateMinutes', 'overtimeMinutes'];
     const esc = (v) => `"${String(v ?? '').replace(/"/g, '""').replace(/^[=+\-@]/, "'$&")}"`; // CSV-injection safe
     res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="attendance-${from}-to-${to}.csv"` });
     return res.send([cols.join(','), ...rows.map((r) => cols.map((c) => esc(r[c])).join(','))].join('\n'));

@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, Dialog, Field, Input, Select, Textarea, Checkbox, useToast, cn } from './index.js';
 import { qs } from './api.js';
+import { formatBsAd, formatBS } from './format.js';
 
 /**
  * App kit shared by the admin portal and the company app: paginated lists,
@@ -140,7 +141,7 @@ export function FormDialog({ open, onClose, title, description, fields, initial 
                 {f.sectionHint && <p className="mt-0.5 text-sm text-ink-500">{f.sectionHint}</p>}
               </div>
             ),
-            <Field key={f.name} label={f.type === 'checkbox' ? undefined : f.label} required={f.required} hint={emptySelect && f.emptyHint && !f.create ? f.emptyHint : f.hint} error={errs[f.name]} className={cn(wide && 'sm:col-span-2')}>{ctl}</Field>,
+            <Field key={f.name} label={f.type === 'checkbox' ? undefined : f.label} required={f.required} hint={emptySelect && f.emptyHint && !f.create ? f.emptyHint : bsHint(f, val)} error={errs[f.name]} className={cn(wide && 'sm:col-span-2')}>{ctl}</Field>,
           ];
         })}
       </form>
@@ -166,7 +167,15 @@ const TONES = {
 export const StatusBadge = ({ value }) => (value ? <Badge tone={TONES[value] ?? 'neutral'} dot>{String(value).replace(/_/g, ' ').toLowerCase()}</Badge> : null);
 
 export const npr = (n) => (n == null ? '—' : `NPR ${Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`);
-export const dt = (v, withTime) => (v ? new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', ...(withTime && { hour: '2-digit', minute: '2-digit' }), timeZone: 'Asia/Kathmandu' }).format(new Date(v)) : '—');
+/** Date pickers are in AD (the browser's calendar); show the BS date under them so people can check it. */
+const bsHint = (f, val) => {
+  const isDate = f.type === 'datetime' && typeof val === 'string' && /^\d{4}-\d{2}-\d{2}/.test(val);
+  if (!isDate) return f.hint;
+  const bs = `${formatBS(val.slice(0, 10))} BS`;
+  return f.hint ? `${bs} · ${f.hint}` : bs;
+};
+/** Dates everywhere: Bikram Sambat first, AD in brackets, e.g. "28 Mangsir 2083 (14 Dec 2026)". */
+export const dt = (v, withTime) => formatBsAd(v, { withTime: !!withTime });
 
 export function Filters({ list, search = true, selects = [] }) {
   return (

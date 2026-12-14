@@ -31,8 +31,9 @@ workspaceRouter.get('/dashboard', asyncHandler(async (req, res) => {
       d.headcount = { total: active.length, probation: active.filter((e) => e.status === 'PROBATION').length, onNotice: active.filter((e) => e.status === 'ON_NOTICE').length, joinedThisMonth: active.filter((e) => e.joinedOn >= addDays(today, -30)).length, exitedThisMonth: emps.filter((e) => e.exitedOn && e.exitedOn >= addDays(today, -30)).length };
       const md = (s) => s?.slice(5);
       const next30 = new Set([...Array(30)].map((_, i) => md(addDays(today, i))));
-      d.birthdays = active.filter((e) => e.dateOfBirth && next30.has(md(e.dateOfBirth))).map((e) => ({ id: e.id, name: `${e.firstName} ${e.lastName}`, date: md(e.dateOfBirth) })).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 8);
-      d.anniversaries = active.filter((e) => e.joinedOn < addDays(today, -300) && next30.has(md(e.joinedOn))).map((e) => ({ id: e.id, name: `${e.firstName} ${e.lastName}`, date: md(e.joinedOn), years: Number(today.slice(0, 4)) - Number(e.joinedOn.slice(0, 4)) })).slice(0, 8);
+      const nextOn = (x) => [...Array(30)].map((_, i) => addDays(today, i)).find((d2) => md(d2) === md(x)); // the coming AD date, for BS display
+      d.birthdays = active.filter((e) => e.dateOfBirth && next30.has(md(e.dateOfBirth))).map((e) => ({ id: e.id, name: `${e.firstName} ${e.lastName}`, date: md(e.dateOfBirth), on: nextOn(e.dateOfBirth) })).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 8);
+      d.anniversaries = active.filter((e) => e.joinedOn < addDays(today, -300) && next30.has(md(e.joinedOn))).map((e) => ({ id: e.id, name: `${e.firstName} ${e.lastName}`, date: md(e.joinedOn), on: nextOn(e.joinedOn), years: Number(today.slice(0, 4)) - Number(e.joinedOn.slice(0, 4)) })).slice(0, 8);
       const depts = await app.Department.findAll({ where: { deletedAt: null }, attributes: ['id', 'name'], transaction: t });
       d.byDepartment = depts.map((x) => ({ name: x.name, count: active.filter((e) => e.departmentId === x.id).length })).filter((x) => x.count).sort((a, b) => b.count - a.count);
       const unassigned = active.filter((e) => !e.departmentId).length;

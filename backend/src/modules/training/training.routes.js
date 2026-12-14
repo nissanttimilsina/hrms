@@ -5,7 +5,7 @@ import { app } from '../../database/index.js';
 import { requirePermission } from '../../middleware/authorize.js';
 import { validate } from '../../middleware/common.js';
 import { audit, tenantActor } from '../../services/audit.service.js';
-import { localDate, addDays } from '../../services/hr/calendar.js';
+import { localDate, addDays, formatBsAdTime } from '../../services/hr/calendar.js';
 import { notifyUsers, usersWithPermission, userIdForEmployee } from '../../services/hr/notify.js';
 import { upload, checkUpload, saveUpload, sendFile } from '../../services/uploads.js';
 import { EMP_ATTRS, empRef, empName, scopesOf, isCompany, myEmployeeId, employeeIdsIn, employeeInScope, optText, toCsv } from '../../services/module-kit.js';
@@ -221,7 +221,7 @@ trainingRouter.post('/enrollments', requirePermission('training:create'), valida
     for (const ex of existing.filter((x) => x.status === 'REQUESTED')) await ex.update({ status: 'ENROLLED', decidedBy: req.auth.userId, sessionId: session?.id ?? ex.sessionId }, { transaction: t });
     await app.TrainingEnrollment.bulkCreate(add.map((e) => ({ tenantId: req.auth.tenantId, courseId: course.id, sessionId: session?.id ?? null, employeeId: e.id, status: 'ENROLLED', requestedBy: req.auth.userId, decidedBy: req.auth.userId })), { transaction: t });
     const users = await Promise.all([...add, ...emps.filter((e) => existing.some((x) => x.employeeId === e.id && x.status === 'REQUESTED'))].map((e) => userIdForEmployee(t, e.id)));
-    const when = session ? ` on ${new Date(session.startsAt).toLocaleString('en-GB', { timeZone: req.auth.ctx.tenant.timezone, dateStyle: 'medium', timeStyle: 'short' })}` : '';
+    const when = session ? ` on ${formatBsAdTime(session.startsAt, req.auth.ctx.tenant.timezone)}` : '';
     await notifyUsers(t, users, { type: 'training.enrolled', title: `You are enrolled: ${course.title}`, body: `${course.mandatory ? 'Mandatory training' : 'Training'}${when}${session?.location ? ` · ${session.location}` : ''}`, link: '/me/training', email: true });
     await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'training.enrol', entityType: 'training_course', entityId: course.id, after: { sessionId: session?.id, employees: add.map((e) => e.id) }, req });
     return { requested: 0, enrolled: add.length + existing.filter((x) => x.status === 'REQUESTED').length, skipped: allowed.filter((e) => existing.some((x) => x.employeeId === e.id && x.status === 'ENROLLED')).map((e) => empName(e)) };

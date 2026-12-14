@@ -13,7 +13,7 @@ import { getUsage } from '../../services/subscription.service.js';
 import { appDb } from '../../database/index.js';
 import { requirePermission } from '../../middleware/authorize.js';
 import { validate } from '../../middleware/common.js';
-import { localDate, fiscalYear, fiscalYearRange, addDays, toBS, BS_MONTHS } from '../../services/hr/calendar.js';
+import { localDate, fiscalYear, fiscalYearRange, addDays, toBS, BS_MONTHS, formatBsAd, formatBsAdTime } from '../../services/hr/calendar.js';
 import { scopedEmployeeIds } from '../../services/hr/attendance.js';
 import { audit, tenantActor } from '../../services/audit.service.js';
 import { performance } from '../../services/work.service.js';
@@ -381,7 +381,7 @@ async function toXlsx(report, companyName) {
   const ws = wb.addWorksheet(report.title.slice(0, 31).replace(/[\\/?*[\]:]/g, '-'));
   ws.addRow([`${companyName}: ${report.title}`]).font = { bold: true, size: 14 };
   const p = report.period;
-  ws.addRow([p.fiscalYear ? `Fiscal year ${p.fiscalYear}` : `${p.from} to ${p.to}`]);
+  ws.addRow([p.fiscalYear ? `Fiscal year ${p.fiscalYear}` : `${formatBsAd(p.from)} to ${formatBsAd(p.to)}`]);
   ws.addRow([]);
   for (const [k, v] of report.summary) { const r = ws.addRow([k, v]); r.getCell(1).font = { bold: true }; if (report.money && typeof v === 'number') r.getCell(2).numFmt = '#,##0.00'; }
   ws.addRow([]);
@@ -403,7 +403,7 @@ function toPdf(report, companyName, res, filename) {
   doc.pipe(res);
   const p = report.period;
   doc.fontSize(15).fillColor('#0f1729').text(`${companyName}: ${report.title}`);
-  doc.fontSize(9).fillColor('#64748b').text(`${p.fiscalYear ? `Fiscal year ${p.fiscalYear}` : `${p.from} to ${p.to}`} · generated ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`);
+  doc.fontSize(9).fillColor('#64748b').text(`${p.fiscalYear ? `Fiscal year ${p.fiscalYear}` : `${formatBsAd(p.from)} to ${formatBsAd(p.to)}`} · generated ${formatBsAdTime(new Date())}`);
   doc.moveDown(0.6).fontSize(9).fillColor('#334155').text(report.summary.map(([k, v]) => `${k}: ${report.money && typeof v === 'number' ? v.toLocaleString('en-IN', { minimumFractionDigits: 2 }) : v}`).join('   ·   '));
   if (report.note) doc.fontSize(8).fillColor('#64748b').text(report.note);
   const cols = report.table.columns;

@@ -9,7 +9,7 @@ import { requirePermission, requireFeature } from '../../middleware/authorize.js
 import { validate } from '../../middleware/common.js';
 import { env } from '../../config/env.js';
 import { audit, tenantActor } from '../../services/audit.service.js';
-import { localDate } from '../../services/hr/calendar.js';
+import { localDate, formatBsAdTime } from '../../services/hr/calendar.js';
 import { longDate } from '../../services/letters.js';
 import { notifyUsers, usersWithPermission, userIdForEmployee } from '../../services/hr/notify.js';
 import { enqueueEmail } from '../../jobs/queues.js';
@@ -344,7 +344,7 @@ recruitmentRouter.post('/candidates/:id/interviews', requirePermission('recruitm
       await event(req, t, c.id, 'STAGE', { from: c.stage, to: 'INTERVIEW' });
       await c.update({ stage: 'INTERVIEW', stageChangedAt: new Date() }, { transaction: t });
     }
-    const when = new Date(b.scheduledAt).toLocaleString('en-GB', { timeZone: req.auth.ctx.tenant.timezone, dateStyle: 'medium', timeStyle: 'short' });
+    const when = formatBsAdTime(b.scheduledAt, req.auth.ctx.tenant.timezone);
     await event(req, t, c.id, 'INTERVIEW', { round: b.round, scheduledAt: b.scheduledAt, mode: b.mode });
     await notifyUsers(t, i.interviewerIds, { type: 'recruitment.interview', title: `Interview: ${c.firstName} ${c.lastName} for ${c.job.title}`, body: `${b.round} · ${when}${b.location ? ` · ${b.location}` : ''}`, link: `/interviews/${i.id}`, email: true });
     if (notifyCandidate) {

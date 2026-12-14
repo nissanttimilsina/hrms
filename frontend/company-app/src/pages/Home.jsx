@@ -281,11 +281,11 @@ export function Dashboard() {
                 {d.announcements.length ? d.announcements.map((x) => <div key={x.id}><p className="text-sm font-medium">{x.pinned && <Badge tone="brand">Pinned</Badge>} {x.title}</p><p className="line-clamp-2 text-sm text-ink-500">{x.body}</p></div>) : <p className="text-sm text-ink-500">No announcements.</p>}
               </CardBody></Card>
               {d.onLeaveToday && <Card><CardHeader title="On leave today" /><CardBody className="space-y-1.5 text-sm">{d.onLeaveToday.length ? d.onLeaveToday.map((x) => <p key={x.name}>{x.name} <span className="text-ink-400">· {x.type} until {dt(x.until)}</span></p>) : <p className="text-ink-500">Everyone is in.</p>}</CardBody></Card>}
-              <Card><CardHeader title="Upcoming holidays" /><CardBody className="space-y-1.5 text-sm">{d.upcomingHolidays.length ? d.upcomingHolidays.map((x) => <p key={x.id}>{x.name} <span className="text-ink-400">· {dt(x.date)} ({x.bs})</span></p>) : <p className="text-ink-500">No holidays added yet.</p>}</CardBody></Card>
+              <Card><CardHeader title="Upcoming holidays" /><CardBody className="space-y-1.5 text-sm">{d.upcomingHolidays.length ? d.upcomingHolidays.map((x) => <p key={x.id}>{x.name} <span className="text-ink-400">· {dt(x.date)}</span></p>) : <p className="text-ink-500">No holidays added yet.</p>}</CardBody></Card>
               {(d.birthdays?.length > 0 || d.anniversaries?.length > 0) && (
                 <Card><CardHeader title="Celebrations, next 30 days" /><CardBody className="space-y-1.5 text-sm">
-                  {d.birthdays.map((b) => <p key={`b${b.id}`}>🎂 {b.name} <span className="text-ink-400">· {b.date}</span></p>)}
-                  {d.anniversaries.map((b) => <p key={`a${b.id}`}>🎉 {b.name} <span className="text-ink-400">· {b.years} year(s) on {b.date}</span></p>)}
+                  {d.birthdays.map((b) => <p key={`b${b.id}`}>🎂 {b.name} <span className="text-ink-400">· {b.on ? dt(b.on) : b.date}</span></p>)}
+                  {d.anniversaries.map((b) => <p key={`a${b.id}`}>🎉 {b.name} <span className="text-ink-400">· {b.years} year(s) on {b.on ? dt(b.on) : b.date}</span></p>)}
                 </CardBody></Card>
               )}
             </div>

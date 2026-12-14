@@ -23,6 +23,19 @@ export function toBS(ymd) {
   const nd = new NepaliDate(new Date(`${ymd}T06:00:00Z`));
   return { year: nd.getYear(), month: nd.getMonth(), day: nd.getDate(), formatted: nd.format('YYYY-MM-DD'), monthName: BS_MONTHS[nd.getMonth()] };
 }
+/** Display format used across the product: "28 Mangsir 2083 (14 Dec 2026)". */
+export function formatBsAd(ymd) {
+  if (!ymd) return '';
+  const b = toBS(ymd);
+  const ad = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${ymd}T00:00:00Z`));
+  return `${b.day} ${b.monthName} ${b.year} (${ad})`;
+}
+/** Same, for an instant, with the local time: "28 Mangsir 2083 (14 Dec 2026), 11:00". */
+export function formatBsAdTime(instant, tz = 'Asia/Kathmandu') {
+  const d = new Date(instant);
+  const time = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(d);
+  return `${formatBsAd(localDate(d, tz))}, ${time}`;
+}
 /** BS date → AD 'YYYY-MM-DD'. month is 0-based. */
 export function fromBS(year, month, day) {
   const d = new NepaliDate(year, month, day).toJsDate();

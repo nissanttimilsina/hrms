@@ -1,13 +1,45 @@
 import { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Card, CardBody, CardHeader, DataTable, Skeleton, Stat, Badge, Field, Input, Select, Checkbox, EmptyState, useToast } from '@hrms/shared-ui';
+import { Button, Card, CardBody, CardHeader, DataTable, Skeleton, Stat, Badge, Field, Input, Select, Checkbox, EmptyState, useToast, toBS, bsMonthRange, BS_MONTHS } from '@hrms/shared-ui';
 import { api, useAuth, useAction, FormDialog, PageHeader, StatusBadge, dt, fullName, hours, timeOf, todayKtm, addDays } from '../lib.jsx';
 
 const getPosition = () => new Promise((resolve) => {
   if (!navigator.geolocation) return resolve({});
   navigator.geolocation.getCurrentPosition((p) => resolve({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: Math.round(p.coords.accuracy) }), () => resolve({}), { enableHighAccuracy: true, timeout: 10_000 });
 });
+
+// =========================================================================== BS month range picker
+/** The current Bikram Sambat month, as an AD range, ending today if the month is still running. */
+function currentBsMonth() {
+  const b = toBS(todayKtm());
+  const r = bsMonthRange(b.year, b.month);
+  return { from: r.start, to: r.end < todayKtm() ? r.end : todayKtm(), month: `${b.year}-${b.month}` };
+}
+/** Pick a Nepali month (default: this month) or a custom AD range. */
+function MonthRange({ range, onChange }) {
+  const b = toBS(todayKtm());
+  const opts = [...Array(12)].map((_, i) => {
+    let m = b.month - i; let y = b.year;
+    while (m < 0) { m += 12; y -= 1; }
+    return { value: `${y}-${m}`, label: `${BS_MONTHS[m]} ${y}${i === 0 ? ' (this month)' : ''}` };
+  });
+  const pick = (v) => {
+    if (!v) return onChange({ ...range, month: '' });
+    const [y, m] = v.split('-').map(Number);
+    const r = bsMonthRange(y, m);
+    onChange({ from: r.start, to: r.end < todayKtm() ? r.end : todayKtm(), month: v });
+  };
+  return (
+    <>
+      <Field label="Month"><Select aria-label="Month" value={range.month ?? ''} onChange={(e) => pick(e.target.value)} options={opts} placeholder="Custom dates" /></Field>
+      {!range.month && <>
+        <Field label="From"><Input type="date" value={range.from} onChange={(e) => onChange({ ...range, from: e.target.value })} /></Field>
+        <Field label="To"><Input type="date" value={range.to} onChange={(e) => onChange({ ...range, to: e.target.value })} /></Field>
+      </>}
+    </>
+  );
+}
 
 // =========================================================================== clock widget (dashboard + ESS)
 export function ClockWidget({ compact }) {
@@ -44,7 +76,7 @@ export function ClockWidget({ compact }) {
 
 // =========================================================================== ESS: my attendance
 export function MyAttendance() {
-  const [range, setRange] = useState({ from: addDays(todayKtm(), -30), to: todayKtm() });
+  const [range, setRange] = useState(currentBsMonth);
   const [corr, setCorr] = useState(null);
   const { data, isPending } = useQuery({ queryKey: ['my-att', range], queryFn: () => api.get(`/attendance/me?from=${range.from}&to=${range.to}`) });
   const request = useAction((b) => api.post('/attendance/corrections', b), { success: 'Correction requested', invalidate: [['my-att']], onDone: () => setCorr(null) });
@@ -55,10 +87,9 @@ export function MyAttendance() {
       <PageHeader title="My attendance" actions={<Button variant="secondary" onClick={() => setCorr({ workDate: addDays(todayKtm(), -1) })}>Request correction</Button>} />
       <div className="mb-6"><ClockWidget /></div>
       <div className="mb-4 flex flex-wrap items-end gap-3">
-        <Field label="From"><Input type="date" value={range.from} onChange={(e) => setRange({ ...range, from: e.target.value })} /></Field>
-        <Field label="To"><Input type="date" value={range.to} onChange={(e) => setRange({ ...range, to: e.target.value })} /></Field>
+        <MonthRange range={range} onChange={setRange} />
       </div>
-      {s && <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-5"><Stat label="Present" value={s.present} /><Stat label="Late" value={s.late} /><Stat label="Absent" value={s.absent} /><Stat label="Leave" value={s.paidLeave + s.unpaidLeave} /><Stat label="Overtime" value={hours(s.overtimeMinutes)} /></div>}
+      {s && <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-8 [&>*]:min-w-0"><Stat label="Working days" value={s.workingDays} /><Stat label="Present" value={s.present} /><Stat label="Half-day leave" value={s.halfDayLeave} /><Stat label="Full-day leave" value={s.fullDayLeave} /><Stat label="Absent" value={s.absent} /><Stat label="Holidays" value={s.holidays} /><Stat label="Weekly offs" value={s.weeklyOffs} /><Stat label="Late" value={s.late} /></div>}
       <DataTable loading={isPending} rows={data?.records ?? []} empty={<EmptyState title="No attendance in this range" />}
         mobile={(r) => (
           <div className="flex items-center justify-between gap-3">
@@ -145,20 +176,20 @@ function Daily() {
 
 function Summary() {
   const a = useAuth();
-  const [range, setRange] = useState({ from: addDays(todayKtm(), -29), to: todayKtm() });
+  const [range, setRange] = useState(currentBsMonth);
   const { data, isPending } = useQuery({ queryKey: ['att-sum', range], queryFn: () => api.get(`/attendance/summary?from=${range.from}&to=${range.to}`) });
   return (
     <>
       <div className="mb-4 flex flex-wrap items-end gap-3">
-        <Field label="From"><Input type="date" value={range.from} onChange={(e) => setRange({ ...range, from: e.target.value })} /></Field>
-        <Field label="To"><Input type="date" value={range.to} onChange={(e) => setRange({ ...range, to: e.target.value })} /></Field>
+        <MonthRange range={range} onChange={setRange} />
         {a.can('attendance:export') && <Button variant="secondary" onClick={() => api.download(`/attendance/summary?from=${range.from}&to=${range.to}&format=csv`, `attendance-${range.from}-${range.to}.csv`)}>Export CSV</Button>}
       </div>
       <DataTable loading={isPending} rows={data ?? []} rowKey="employeeId" columns={[
         { key: 'name', header: 'Employee', render: (r) => <><p className="font-medium">{r.name}</p><p className="text-xs text-ink-400">{r.code}</p></> },
-        ...['workingDays', 'present', 'late', 'halfDay', 'absent', 'paidLeave', 'unpaidLeave', 'holidays'].map((k) => ({ key: k, header: k.replace(/([A-Z])/g, ' $1').toLowerCase(), align: 'right' })),
-        { key: 'overtimeMinutes', header: 'overtime', align: 'right', render: (r) => hours(r.overtimeMinutes) },
+        ...[['workingDays', 'Working days'], ['present', 'Present'], ['halfDayLeave', 'Half-day leave'], ['fullDayLeave', 'Full-day leave'], ['unpaidLeave', 'Unpaid leave (days)'], ['absent', 'Absent'], ['halfDay', 'Short days'], ['holidays', 'Holidays'], ['weeklyOffs', 'Weekly offs'], ['late', 'Late']].map(([k, h]) => ({ key: k, header: h, align: 'right' })),
+        { key: 'overtimeMinutes', header: 'Overtime', align: 'right', render: (r) => hours(r.overtimeMinutes) },
       ]} />
+      <p className="mt-2 text-xs text-ink-500">{dt(range.from)} to {dt(range.to)}. Weekly offs and holidays are not counted as absence or leave. Short days: worked less than half the shift without leave (half present, half absent). Payroll uses these same figures.</p>
     </>
   );
 }
@@ -177,6 +208,7 @@ function Policy() {
   const { data, isPending } = useQuery({ queryKey: ['att-policy'], queryFn: () => api.get('/attendance/policy') });
   const save = useAction((b) => api.put('/attendance/policy', b), { success: 'Attendance rules saved', invalidate: [['att-policy']] });
   const [v, setV] = useState(null);
+  const [offs, setOffs] = useState(null); // raw text, so a space or comma can be typed between days
   if (isPending) return <Skeleton className="h-64" />;
   const p = v ?? data;
   const set = (k, x) => setV({ ...p, [k]: x });
@@ -189,7 +221,7 @@ function Policy() {
       <Field label="Late after (grace minutes)">{num('graceMinutes')}</Field>
       <Field label="Half day below (minutes worked)">{num('halfDayMinutes')}</Field>
       <Field label="Overtime counts after (minutes)">{num('overtimeAfterMinutes')}</Field>
-      <Field label="Weekly offs" hint="Comma-separated, e.g. SAT or SAT,SUN"><Input value={p.weeklyOffs.join(',')} onChange={(e) => set('weeklyOffs', e.target.value.toUpperCase().split(',').map((s) => s.trim()).filter(Boolean))} /></Field>
+      <Field label="Weekly offs" hint="e.g. SAT, or SAT SUN"><Input value={offs ?? p.weeklyOffs.join(' ')} onChange={(e) => { setOffs(e.target.value); set('weeklyOffs', [...new Set(e.target.value.toUpperCase().split(/[\s,]+/).map((x) => x.slice(0, 3)).filter(Boolean))]); }} /></Field>
       <Field label="Allowed office IPs" hint="Leave empty to allow any network"><Input value={p.ipAllowlist.join(',')} onChange={(e) => set('ipAllowlist', e.target.value.split(',').map((s) => s.trim()).filter(Boolean))} /></Field>
       <div className="space-y-2 pt-6"><Checkbox label="Deduct absent days from pay" checked={!!p.deductAbsences} onChange={(e) => set('deductAbsences', e.target.checked)} /><Checkbox label="Require location on clock-in" checked={p.requireLocation} onChange={(e) => set('requireLocation', e.target.checked)} /><Checkbox label="Geofence (only near the workplace)" checked={p.geofence.enabled} onChange={(e) => set('geofence', { ...p.geofence, enabled: e.target.checked })} /></div>
       {p.geofence.enabled && <>
@@ -276,7 +308,7 @@ export function LeaveSetup() {
       ]} />
       <div className="mt-8 mb-3 flex items-end justify-between"><h2 className="font-semibold">Holidays {hols?.length ? `(${hols.length})` : ''}</h2>{a.can('holidays:create') && <Button variant="secondary" onClick={() => setHol(true)}>Add holiday</Button>}</div>
       <DataTable rows={hols ?? []} empty={<EmptyState title="No holidays this fiscal year" description="Add the public holidays your company observes. They're excluded from leave and attendance." />} columns={[
-        { key: 'date', header: 'Date', render: (r) => `${dt(r.date)} (${r.bs} BS)` }, { key: 'name', header: 'Holiday' }, { key: 'isOptional', header: 'Optional', render: (r) => (r.isOptional ? 'Yes' : 'No') },
+        { key: 'date', header: 'Date', render: (r) => dt(r.date) }, { key: 'name', header: 'Holiday' }, { key: 'isOptional', header: 'Optional', render: (r) => (r.isOptional ? 'Yes' : 'No') },
         { key: 'x', header: '', render: (r) => a.can('holidays:delete') && <Button size="sm" variant="ghost" onClick={() => delHol.mutate(r.id)}>Remove</Button> },
       ]} />
       {edit && <FormDialog open onClose={() => setEdit(null)} title={edit.id ? `Edit ${edit.name}` : 'New leave type'} initial={edit}

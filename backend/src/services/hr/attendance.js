@@ -148,7 +148,7 @@ export async function rangeSummary(t, { employeeIds, from, to, tz, policy }) {
   const today = localDate(new Date(), tz);
   const rule = policy.lateRule ?? {};
   return emps.map((e) => {
-    const s = { employeeId: e.id, code: e.employeeCode, name: `${e.firstName} ${e.lastName}`, calendarDays: 0, workingDays: 0, present: 0, late: 0, early: 0, halfDay: 0, absent: 0, paidLeave: 0, unpaidLeave: 0, holidays: 0, weeklyOffs: 0, lateMinutes: 0, earlyMinutes: 0, overtimeMinutes: 0, workedMinutes: 0, missingPunch: 0 };
+    const s = { employeeId: e.id, code: e.employeeCode, name: `${e.firstName} ${e.lastName}`, calendarDays: 0, workingDays: 0, present: 0, late: 0, early: 0, halfDay: 0, absent: 0, paidLeave: 0, unpaidLeave: 0, halfDayLeave: 0, fullDayLeave: 0, holidays: 0, weeklyOffs: 0, lateMinutes: 0, earlyMinutes: 0, overtimeMinutes: 0, workedMinutes: 0, missingPunch: 0 };
     for (const d of eachDate(from, to)) {
       s.calendarDays += 1;
       if (d < e.joinedOn || (e.exitedOn && d > e.exitedOn)) { s.calendarDays -= 1; continue; }
@@ -161,7 +161,9 @@ export async function rangeSummary(t, { employeeIds, from, to, tz, policy }) {
       if (lv) {
         const amt = lv.halfDay ? 0.5 : 1;
         if (lv.leaveType.isPaid) s.paidLeave += amt; else s.unpaidLeave += amt;
-        if (lv.halfDay && r) s.present += 0.5;
+        if (lv.halfDay) s.halfDayLeave += 1; else s.fullDayLeave += 1;
+        // Half-day leave: the other half is worked (present) or, once the day has passed without a record, absent.
+        if (lv.halfDay) { if (r) s.present += 0.5; else if (d < today) s.absent += 0.5; }
         continue;
       }
       if (r) {
