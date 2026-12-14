@@ -142,7 +142,7 @@ organizationRouter.delete('/designations/:id', requirePermission('departments:de
 const shiftBody = z.object({
   name: z.string().trim().min(2).max(80), startTime: z.string().regex(/^\d{2}:\d{2}$/), endTime: z.string().regex(/^\d{2}:\d{2}$/),
   breakMinutes: z.number().int().min(0).max(600).default(60), graceMinutes: z.number().int().min(0).max(240).default(10),
-  weeklyOffs: z.array(z.enum(['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'])).max(6).default(['SAT']), isDefault: z.boolean().default(false),
+  weeklyOffs: z.array(z.enum(['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'], { error: 'Use day codes such as SAT or SUN' })).max(6, { error: 'At least one day must be a working day' }).default(['SAT']), isDefault: z.boolean().default(false),
   // Different hours on some weekdays, e.g. { FRI: { start: '10:00', end: '15:00', breakMinutes: 0 } }
   dayHours: z.partialRecord(z.enum(['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']), z.object({
     start: z.string().regex(/^\d{2}:\d{2}$/), end: z.string().regex(/^\d{2}:\d{2}$/), breakMinutes: z.number().int().min(0).max(600).optional(),

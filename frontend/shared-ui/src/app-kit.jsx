@@ -88,7 +88,14 @@ export function FormDialog({ open, onClose, title, description, fields, initial 
   const formId = useId();
   useEffect(() => { if (open) setV(initial); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { onChange?.(v); }, [v]); // eslint-disable-line react-hooks/exhaustive-deps
-  const errs = error?.fieldErrors ?? {};
+  // Map API errors onto fields. Nested paths ("weeklyOffs.0") go to their top-level field;
+  // anything that matches no field is shown at the top so a failed save is never silent.
+  const errs = {}; const stray = [];
+  for (const [path, msg] of Object.entries(error?.fieldErrors ?? {})) {
+    const key = String(path).split('.')[0];
+    const f = fields.find((x) => x.name === key);
+    if (f) errs[key] ??= msg; else stray.push(path ? `${path}: ${msg}` : msg);
+  }
   const submit = (e) => {
     e.preventDefault();
     const out = {};
@@ -110,7 +117,7 @@ export function FormDialog({ open, onClose, title, description, fields, initial 
         <Button type="submit" form={formId} loading={loading}>{submitLabel}</Button>
       </>}>
       <form id={formId} onSubmit={submit} className="grid gap-x-4 gap-y-4 sm:grid-cols-2" noValidate>
-        {error?.code === 'VALIDATION_ERROR' && !Object.keys(errs).length && <p role="alert" className="rounded-md bg-danger-50 px-3 py-2 text-sm text-danger-700 sm:col-span-2">{error.message}</p>}
+        {error?.code === 'VALIDATION_ERROR' && (!Object.keys(errs).length || stray.length > 0) && <p role="alert" className="rounded-md bg-danger-50 px-3 py-2 text-sm text-danger-700 sm:col-span-2">{stray.length ? `Please check: ${stray.join('; ')}` : error.message}</p>}
         {fields.map((f, i) => {
           const val = v[f.name] ?? '';
           const set = (x) => setV((p) => ({ ...p, [f.name]: x }));
