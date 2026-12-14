@@ -89,6 +89,9 @@ tasksRouter.get('/', requirePermission('tasks:view'), validate({ query: taskList
     const order = q.sort === 'priority' ? [[app.Task.sequelize.literal(PRIORITY_ORDER), q.order.toUpperCase()], ['dueOn', 'ASC NULLS LAST']]
       : q.sort === 'dueOn' ? [['dueOn', `${q.order.toUpperCase()} NULLS LAST`], [app.Task.sequelize.literal(PRIORITY_ORDER), 'ASC']]
         : [[q.sort, q.order.toUpperCase()]];
+    // Tie-break on the task number so pages are stable: without it, tasks with equal keys
+    // (e.g. no due date) come back in any order and an edited task can drop off the page.
+    order.push(['number', 'ASC']);
     const { rows, count } = await app.Task.findAndCountAll({ where: { [Op.and]: and }, include: include(), order, limit: q.pageSize, offset: (q.page - 1) * q.pageSize, distinct: true, transaction: t });
     return { rows: rows.map((k) => presentTask(k, { overdue: OPEN.includes(k.status) && !!k.dueOn && k.dueOn < td })), count };
   });

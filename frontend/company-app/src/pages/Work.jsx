@@ -120,7 +120,8 @@ export function Tasks({ mineOnly }) {
   const view = mineOnly ? 'mine' : sp.get('view') ?? (wideView ? (a.employeeId ? 'team' : 'all') : 'mine');
   const [mode, setMode] = useState(() => { try { return localStorage.getItem('tasks.mode') ?? 'list'; } catch { return 'list'; } });
   const [creating, setCreating] = useState(sp.get('new') === '1');
-  const list = useList('/tasks', { view, status: 'open', sort: 'dueOn', order: 'asc', pageSize: 50, ...(sp.get('projectId') && { projectId: sp.get('projectId') }) });
+  // The board shows every status, so it loads all tasks (not just open ones) in one page.
+  const list = useList('/tasks', { view, sort: 'dueOn', order: 'asc', ...(mode === 'board' ? { status: undefined, pageSize: 200 } : { status: 'open', pageSize: 50 }), ...(sp.get('projectId') && { projectId: sp.get('projectId') }) });
   useEffect(() => { list.set({ view }); }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
   const { data: sum } = useQuery({ queryKey: ['tasks-summary', view], queryFn: () => api.get(`/tasks/summary?view=${view === 'created' ? 'all' : view}`) });
   const { data: projects = [] } = useProjects();
@@ -132,8 +133,19 @@ export function Tasks({ mineOnly }) {
     if (task.status === status) return;
     try {
       if (status === 'BLOCKED') { toast.info('Say what is blocking it'); nav(`/tasks/${task.id}`); return; }
-      await api.patch(`/tasks/${task.id}`, { status });
-      qc.invalidateQueries({ queryKey: ['/tasks'] }); qc.invalidateQueries({ queryKey: ['tasks-summary'] });
+      // Move the card at once; the server call runs behind it and is undone if it fails.
+      const key = ['/tasks'];
+      await qc.cancelQueries({ queryKey: key });
+      const before = qc.getQueriesData({ queryKey: key });
+      qc.setQueriesData({ queryKey: key }, (d) => (d?.data ? { ...d, data: d.data.map((k) => (k.id === task.id ? { ...k, status } : k)) } : d));
+      try {
+        await api.patch(`/tasks/${task.id}`, { status });
+      } catch (e) {
+        before.forEach(([k, d]) => qc.setQueryData(k, d));
+        throw e;
+      } finally {
+        qc.invalidateQueries({ queryKey: key }); qc.invalidateQueries({ queryKey: ['tasks-summary'] });
+      }
     } catch (e) { toast.error('Could not move the task', e.message); }
   };
   const chips = sum ? [
