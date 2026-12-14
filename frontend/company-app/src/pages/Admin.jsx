@@ -14,6 +14,7 @@ export function Access() {
   const { data: perms } = useQuery({ queryKey: ['permissions'], queryFn: () => api.get('/permissions'), enabled: tab === 'roles' });
   const [dlg, setDlg] = useState(null);
   const invite = useAction((b) => api.post('/users/invitations', b), { success: (r) => `Invitation sent to ${r.email}`, invalidate: ['/users'], onDone: () => setDlg(null) });
+  const resend = useAction((id) => api.post(`/users/${id}/invitation/resend`, {}), { success: (r) => `New invitation sent to ${r.email}`, invalidate: ['/users'] });
   const assign = useAction(({ id, roleIds }) => api.put(`/users/${id}/roles`, { roleIds }), { success: 'Roles updated', invalidate: ['/users'], onDone: () => setDlg(null) });
   const roleOpts = (roles ?? []).map((r) => ({ value: r.id, label: r.name }));
   return (
@@ -25,7 +26,7 @@ export function Access() {
           { key: 'fullName', header: 'Name', render: (r) => <><p className="font-medium">{r.fullName}</p><p className="text-xs text-ink-400">{r.email}</p></> },
           { key: 'roles', header: 'Roles', render: (r) => r.roles.map((x) => x.name).join(', ') || '—' },
           { key: 'status', header: 'Status', render: (r) => <StatusBadge value={r.status} /> }, { key: 'lastLoginAt', header: 'Last sign-in', render: (r) => dt(r.lastLoginAt, true) },
-          { key: 'x', header: '', render: (r) => a.can('users:manage') && <Button size="sm" variant="ghost" onClick={() => setDlg({ t: 'roles', user: r, sel: r.roles.map((x) => x.id) })}>Change roles</Button> },
+          { key: 'x', header: '', render: (r) => <div className="flex justify-end gap-1">{a.can('users:create') && r.status === 'INVITED' && <Button size="sm" variant="ghost" loading={resend.isPending && resend.variables === r.id} onClick={() => resend.mutate(r.id)}>Resend invite</Button>}{a.can('users:manage') && <Button size="sm" variant="ghost" onClick={() => setDlg({ t: 'roles', user: r, sel: r.roles.map((x) => x.id) })}>Change roles</Button>}</div> },
         ]} />
       ) : (
         <div className="grid gap-3 md:grid-cols-2">

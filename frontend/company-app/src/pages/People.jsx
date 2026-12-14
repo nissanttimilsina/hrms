@@ -146,6 +146,7 @@ export function EmployeeProfile() {
   const done = { invalidate: [key, '/employees'], onDone: () => setDlg(null) };
   const update = useAction((b) => api.patch(`/employees/${id}`, b), { success: 'Profile updated', ...done });
   const invite = useAction((b) => api.post(`/employees/${id}/invite`, b), { success: (r) => `Invitation sent to ${r.email}`, ...done });
+  const resend = useAction(() => api.post(`/users/${e.user.id}/invitation/resend`, {}), { success: (r) => `New invitation sent to ${r.email}`, invalidate: [key] });
   const terminate = useAction((b) => api.post(`/employees/${id}/terminate`, b), { success: 'Exit recorded', ...done });
   const navigate = useNavigate();
   const remove = useAction(() => api.del(`/employees/${id}`), { success: 'Employee deleted', invalidate: ['/employees', ['employees-mini']], onDone: () => navigate('/employees') });
@@ -156,6 +157,7 @@ export function EmployeeProfile() {
       <PageHeader title={fullName(e)} description={`${e.employeeCode} · ${e.designation?.name ?? 'No designation'} · ${e.department?.name ?? 'No department'}`} actions={<>
         {a.can('employees:edit') && <Button variant="secondary" onClick={() => setDlg('edit')}>Edit</Button>}
         {a.can('users:create') && !e.user && e.status !== 'TERMINATED' && <Button variant="secondary" onClick={() => setDlg('invite')}>Give login access</Button>}
+        {a.can('users:create') && e.user?.status === 'INVITED' && e.status !== 'TERMINATED' && <Button variant="secondary" loading={resend.isPending} onClick={() => resend.mutate()}>Resend invitation</Button>}
         {a.can('employees:manage') && e.status !== 'TERMINATED' && <Button variant="danger" onClick={() => setDlg('exit')}>Record exit</Button>}
         {a.can('employees:manage') && e.id !== a.employeeId && <Button variant="ghost" className="text-danger-600 hover:bg-danger-50" onClick={() => setDlg('delete')}>Delete</Button>}
       </>} />

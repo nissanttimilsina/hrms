@@ -8,6 +8,7 @@ import { assertWithinLimit } from '../../services/subscription.service.js';
 import { SCOPES } from '../../services/rbac.service.js';
 import { audit, tenantActor } from '../../services/audit.service.js';
 import { enqueueEmail } from '../../jobs/queues.js';
+import { workspaceUrl } from '../../services/billing.service.js';
 import { randomToken, sha256 } from '../../utils/crypto.js';
 import { asyncHandler, ok, created, listQuery, paginate, pageMeta, searchWhere } from '../../utils/http.js';
 import { NotFound, Forbidden, Conflict, BadRequest } from '../../utils/errors.js';
@@ -152,8 +153,25 @@ accessRouter.post('/users/invitations', requirePermission('users:create'), valid
     await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'user.invite', entityType: 'user', entityId: user.id, after: { email: user.email, role: role.key }, req });
     return user;
   });
-  await enqueueEmail({ tenantId: req.auth.tenantId, to: req.body.email, template: 'user.invitation', data: { token, companyName: req.auth.ctx.tenant.name } });
+  await enqueueEmail({ tenantId: req.auth.tenantId, to: req.body.email, template: 'user.invitation', data: { token, companyName: req.auth.ctx.tenant.name, workspaceUrl: workspaceUrl(req.auth.ctx.tenant.slug) } });
   return created(res, { id: result.id, email: result.email, status: result.status });
+}));
+
+/** Send a fresh invitation link to someone who has not accepted yet. The old link stops working. */
+accessRouter.post('/users/:id/invitation/resend', requirePermission('users:create'), validate(idParam), asyncHandler(async (req, res) => {
+  const token = randomToken();
+  const email = await req.tx(async (t) => {
+    const user = await app.User.findByPk(req.params.id, { transaction: t });
+    if (!user) throw NotFound('User');
+    if (user.status !== 'INVITED') throw Conflict('This person has already set up their login', 'ALREADY_ACCEPTED');
+    const inv = await app.TenantInvitation.findOne({ where: { email: user.email, acceptedAt: null }, order: [['createdAt', 'DESC']], transaction: t, lock: t.LOCK.UPDATE });
+    if (!inv) throw NotFound('Invitation');
+    await inv.update({ tokenHash: sha256(token), expiresAt: new Date(Date.now() + 7 * 86_400_000) }, { transaction: t });
+    await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'user.invite_resent', entityType: 'user', entityId: user.id, after: { email: user.email }, req });
+    return user.email;
+  });
+  await enqueueEmail({ tenantId: req.auth.tenantId, to: email, template: 'user.invitation', data: { token, companyName: req.auth.ctx.tenant.name, workspaceUrl: workspaceUrl(req.auth.ctx.tenant.slug) } });
+  return ok(res, { email, status: 'INVITED' });
 }));
 
 accessRouter.put('/users/:id/roles', requirePermission('users:manage'), validate({
