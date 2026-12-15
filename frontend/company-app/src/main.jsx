@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AppShell, ToastProvider, Skeleton, Button, SubscriptionBanner, BrandProvider } from '@hrms/shared-ui';
-import { LayoutDashboard, Users, Building2, Clock, CalendarDays, Wallet, Megaphone, ShieldCheck, CreditCard, LifeBuoy, Settings as Cog, Bell, UserRound, ScrollText, BarChart3, Fingerprint, ListTodo, FileText, ClipboardCheck, TrendingUp, FolderKanban, Gauge, Receipt, FileSignature, Landmark, Laptop, DoorOpen, Briefcase, GraduationCap, Target, ClipboardList, Heart, LineChart, Workflow, MessageCircleQuestion, CalendarClock } from 'lucide-react';
+import { LayoutDashboard, Users, Building2, Clock, CalendarDays, Wallet, Megaphone, ShieldCheck, CreditCard, LifeBuoy, Settings as Cog, Bell, UserRound, ScrollText, BarChart3, Fingerprint, ListTodo, FileText, ClipboardCheck, TrendingUp, FolderKanban, Gauge, Receipt, FileSignature, Landmark, Laptop, DoorOpen, Briefcase, GraduationCap, Target, ClipboardList, Heart, LineChart, Workflow, MessageCircleQuestion, CalendarClock, Sparkles } from 'lucide-react';
 import { AuthProvider, useAuth, api, dt } from './lib.jsx';
 import { Login, AcceptInvite, ForgotPassword, ResetPassword } from './pages/Auth.jsx';
 import { Dashboard } from './pages/Home.jsx';
@@ -24,6 +24,7 @@ import { Workforce, PlanDetail } from './pages/Workforce.jsx';
 import { Requests, RequestDetail, RequestForms } from './pages/Workflows.jsx';
 import { Devices } from './pages/Devices.jsx';
 import { Tasks, TaskDetail, DailyReport, WorkReports, WorkReportDetail, Performance, EmployeePerformance, Projects } from './pages/Work.jsx';
+import { Assistant } from './pages/Assistant.jsx';
 import { Access, Announcements, Billing, Support, SupportTicket, Settings, Audit, MyProfile } from './pages/Admin.jsx';
 import './styles.css';
 
@@ -32,7 +33,7 @@ function buildNav(a, opts = {}) {
   const f = a.feature; const can = a.can; const wide = a.wide;
   const me = a.employeeId;
   return [
-    { items: [{ key: '/', label: 'Dashboard', icon: I(LayoutDashboard) }] },
+    { items: [{ key: '/', label: 'Dashboard', icon: I(LayoutDashboard) }, f('ai_assistant') && { key: '/assistant', label: 'AI assistant', icon: I(Sparkles) }] },
     me && { label: 'My work', items: [
       f('tasks') && can('tasks:view') && { key: '/my-work/tasks', label: 'My tasks', icon: I(ListTodo) },
       f('tasks') && can('work_reports:create') && { key: '/my-work/report', label: 'Daily report', icon: I(FileText) },
@@ -226,6 +227,7 @@ function Shell() {
             <Route path="/interviews/:id" element={<InterviewDetail />} />
             <Route path="/me/helpdesk" element={<MyTickets />} />
             <Route path="/me/helpdesk/:id" element={<TicketDetail />} />
+            <Route path="/assistant" element={<Assistant />} />
             <Route path="/helpdesk" element={<HelpdeskQueue />} />
             <Route path="/helpdesk/settings" element={<HelpdeskSettings />} />
             <Route path="/helpdesk/:id" element={<TicketDetail />} />

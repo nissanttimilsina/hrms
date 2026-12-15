@@ -29,6 +29,7 @@ import { engagementRouter } from '../modules/engagement/engagement.routes.js';
 import { workforceRouter } from '../modules/workforce/workforce.routes.js';
 import { workflowsRouter } from '../modules/workflows/workflows.routes.js';
 import { directoryRouter } from '../modules/directory/directory.routes.js';
+import { assistantRouter } from '../modules/assistant/assistant.routes.js';
 
 /**
  * /api/v1 route map.
@@ -38,6 +39,7 @@ import { directoryRouter } from '../modules/directory/directory.routes.js';
  *   everything else: tenant workspace => authenticateTenant + subscriptionGuard
  *                    + per-route requirePermission (which also enforces entitlements)
  */
+
 export function apiRouter() {
   const r = Router();
 
@@ -84,6 +86,7 @@ export function apiRouter() {
   tenant.use('/workforce', workforceRouter);
   tenant.use('/workflows', workflowsRouter);
   tenant.use('/directory', directoryRouter);
+  tenant.use('/assistant', assistantRouter);
   tenant.use('/', workspaceRouter); // /dashboard, /announcements, /notifications, /settings
   r.use(tenant);
 
