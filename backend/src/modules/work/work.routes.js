@@ -14,6 +14,7 @@ import {
 } from '../../services/work.service.js';
 import { asyncHandler, ok, created, pageMeta, patchOf } from '../../utils/http.js';
 import { NotFound, Forbidden, BadRequest, Conflict } from '../../utils/errors.js';
+import { githubForTask, linkByUrl } from '../github/github.routes.js';
 
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const idParam = { params: z.object({ id: z.string().uuid() }) };
@@ -179,14 +180,36 @@ tasksRouter.get('/:id', requirePermission('tasks:view'), validate(idParam), asyn
     const { k, ab } = await loadTask(req, t);
     const activity = await app.TaskActivity.findAll({ where: { taskId: k.id }, include: [{ model: app.User, as: 'author', attributes: ['id', 'fullName'] }], order: [['createdAt', 'ASC']], transaction: t });
     const reportEntries = await app.WorkReportItem.count({ where: { taskId: k.id }, transaction: t });
+    const github = await githubForTask(t, k.id);
     return presentTask(k, {
       overdue: OPEN.includes(k.status) && !!k.dueOn && k.dueOn < today(req),
       abilities: { canManage: ab.canManage, canUpdate: ab.canUpdate, canDelete: ab.canDelete, isAssignee: ab.isAssignee },
       activity: activity.map((a) => ({ id: a.id, kind: a.kind, body: a.body, from: a.fromValue, to: a.toValue, at: a.createdAt, author: a.author ? { id: a.author.id, name: a.author.fullName } : null })),
-      reportEntries,
+      reportEntries, github,
     });
   });
   return ok(res, out);
+}));
+
+/** Link a GitHub pull request or issue by its address; unlink one. */
+tasksRouter.post('/:id/github', requirePermission('tasks:edit'), validate({ ...idParam, body: z.object({ url: z.string().trim().url().max(300) }).strict() }), asyncHandler(async (req, res) => {
+  const item = await req.tx(async (t) => {
+    const { k, ab } = await loadTask(req, t);
+    if (!ab.canUpdate) throw Forbidden('Only the assignee or a manager can link GitHub work');
+    return linkByUrl(t, k, req.body.url);
+  });
+  return ok(res, { id: item.id, number: item.number, kind: item.kind });
+}));
+tasksRouter.delete('/:id/github/:itemId', requirePermission('tasks:edit'), validate({ params: z.object({ id: z.string().uuid(), itemId: z.string().uuid() }) }), asyncHandler(async (req, res) => {
+  await req.tx(async (t) => {
+    const { k, ab } = await loadTask(req, t);
+    if (!ab.canUpdate) throw Forbidden('Only the assignee or a manager can unlink GitHub work');
+    const item = await app.GithubItem.findOne({ where: { id: req.params.itemId, taskId: k.id }, transaction: t });
+    if (!item) throw NotFound('Link');
+    await item.update({ taskId: null, taskFromIssue: false }, { transaction: t });
+    await app.TaskActivity.create({ tenantId: k.tenantId, taskId: k.id, authorId: req.auth.userId, kind: 'GITHUB', body: `Unlinked ${item.kind === 'PR' ? 'pull request' : 'issue'} #${item.number}: ${item.title}` }, { transaction: t });
+  });
+  return ok(res, { unlinked: true });
 }));
 
 const patchBody = z.object({

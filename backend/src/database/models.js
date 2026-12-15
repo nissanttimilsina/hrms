@@ -310,6 +310,24 @@ export function defineModels(sequelize) {
   const TaskActivity = sequelize.define('TaskActivity', {
     id, tenantId, taskId: U, authorId: U, kind: S, body: T, fromValue: J, toValue: J,
   }, createdOnly('task_activity'));
+  const BIG = DataTypes.BIGINT;
+  const GithubInstallation = sequelize.define('GithubInstallation', {
+    id, tenantId, installationId: BIG, accountLogin: S, accountType: S, suspendedAt: D, lastSyncedAt: D, createdBy: U,
+  }, opts('github_installations'));
+  const GithubRepo = sequelize.define('GithubRepo', {
+    id, tenantId, installationId: BIG, repoId: BIG, fullName: S, private: B, htmlUrl: S, defaultBranch: S, projectId: U, issuesToTasks: B,
+  }, opts('github_repos'));
+  const GithubItem = sequelize.define('GithubItem', {
+    id, tenantId, repoId: BIG, kind: S, number: I, title: S, state: S, draft: B, authorLogin: S,
+    assigneeLogins: DataTypes.ARRAY(DataTypes.TEXT), reviewerLogins: DataTypes.ARRAY(DataTypes.TEXT), labels: DataTypes.ARRAY(DataTypes.TEXT),
+    url: S, headRef: S, additions: I, deletions: I, openedAt: D, closedAt: D, mergedAt: D, taskId: U, taskFromIssue: B,
+  }, opts('github_items'));
+  const GithubEvent = sequelize.define('GithubEvent', {
+    id, tenantId, repoId: BIG, kind: S, actorLogin: S, number: I, title: S, url: S, commits: I, occurredAt: D, dedupeKey: S,
+  }, createdOnly('github_events'));
+  const GithubIdentity = sequelize.define('GithubIdentity', { id, tenantId, employeeId: U, login: S }, opts('github_identities'));
+  GithubIdentity.belongsTo(Employee, { foreignKey: 'employeeId', as: 'employee' });
+  GithubRepo.belongsTo(Project, { foreignKey: 'projectId', as: 'project' });
   const WorkReport = sequelize.define('WorkReport', {
     id, tenantId, employeeId: U, reportDate: DataTypes.DATEONLY, summary: T, challenges: T, planNext: T, hours: DataTypes.DECIMAL(5, 2),
     status: S, submittedAt: D, reviewerId: U, reviewedAt: D, rating: I, feedback: T,
@@ -472,6 +490,7 @@ export function defineModels(sequelize) {
   SupportTicket.belongsTo(Tenant, { foreignKey: 'tenantId', as: 'tenant' });
 
   return {
+    GithubInstallation, GithubRepo, GithubItem, GithubEvent, GithubIdentity,
     Project, Task, TaskActivity, WorkReport, WorkReportItem, ExpenseClaim, LetterRequest,
     Asset, AssetEvent, ChecklistTemplate, Journey, JourneyTask, JobOpening, Candidate, CandidateEvent, Interview, InterviewFeedback,
     HrTicket, HrTicketMessage, TrainingCourse, TrainingSession, TrainingEnrollment, AppraisalCycle, Goal, Appraisal, AppraisalFeedback,

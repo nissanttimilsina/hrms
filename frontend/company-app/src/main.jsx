@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AppShell, ToastProvider, Skeleton, Button, SubscriptionBanner, BrandProvider } from '@hrms/shared-ui';
-import { LayoutDashboard, Users, Building2, Clock, CalendarDays, Wallet, Megaphone, ShieldCheck, CreditCard, LifeBuoy, Settings as Cog, Bell, UserRound, ScrollText, BarChart3, Fingerprint, ListTodo, FileText, ClipboardCheck, TrendingUp, FolderKanban, Gauge, Receipt, FileSignature, Landmark, Laptop, DoorOpen, Briefcase, GraduationCap, Target, ClipboardList, Heart, LineChart, Workflow, MessageCircleQuestion, CalendarClock, Sparkles } from 'lucide-react';
+import { LayoutDashboard, Users, Building2, Clock, CalendarDays, Wallet, Megaphone, ShieldCheck, CreditCard, LifeBuoy, Settings as Cog, Bell, UserRound, ScrollText, BarChart3, Fingerprint, ListTodo, FileText, ClipboardCheck, TrendingUp, FolderKanban, Gauge, Receipt, FileSignature, Landmark, Laptop, DoorOpen, Briefcase, GraduationCap, Target, ClipboardList, Heart, LineChart, Workflow, MessageCircleQuestion, CalendarClock, Sparkles, Plug, GitPullRequest } from 'lucide-react';
 import { AuthProvider, useAuth, api, dt } from './lib.jsx';
 import { Login, AcceptInvite, ForgotPassword, ResetPassword } from './pages/Auth.jsx';
 import { Dashboard } from './pages/Home.jsx';
@@ -25,6 +25,7 @@ import { Requests, RequestDetail, RequestForms } from './pages/Workflows.jsx';
 import { Devices } from './pages/Devices.jsx';
 import { Tasks, TaskDetail, DailyReport, WorkReports, WorkReportDetail, Performance, EmployeePerformance, Projects } from './pages/Work.jsx';
 import { Assistant } from './pages/Assistant.jsx';
+import { Integrations, ProjectGithub, EngineeringActivity } from './pages/Github.jsx';
 import { Access, Announcements, Billing, Support, SupportTicket, Settings, Audit, MyProfile } from './pages/Admin.jsx';
 import './styles.css';
 
@@ -63,6 +64,7 @@ function buildNav(a, opts = {}) {
       wide('work_reports:view') && { key: '/work-reports', label: 'Work reports', icon: I(ClipboardCheck) },
       wide('work_reports:view') && { key: '/performance', label: 'Performance', icon: I(TrendingUp) },
       can('projects:view') && (wide('tasks:view') || can('projects:create')) && { key: '/projects', label: 'Projects', icon: I(FolderKanban) },
+      f('api_integrations') && f('performance') && wide('performance:view') && { key: '/engineering', label: 'Engineering activity', icon: I(GitPullRequest) },
     ] },
     { label: 'People', items: [
       wide('employees:view') && { key: '/employees', label: 'Employees', icon: I(Users) },
@@ -93,6 +95,7 @@ function buildNav(a, opts = {}) {
       can('subscription:view') && { key: '/billing', label: 'Subscription', icon: I(CreditCard) },
       can('support:view') && { key: '/support', label: 'Help & support', icon: I(LifeBuoy) },
       can('settings:view') && { key: '/settings', label: 'Settings', icon: I(Cog) },
+      f('api_integrations') && can('settings:configure') && { key: '/integrations', label: 'Integrations', icon: I(Plug) },
       can('audit:view') && { key: '/audit', label: 'Audit log', icon: I(ScrollText) },
     ] },
   ].filter(Boolean).map((s) => ({ ...s, items: s.items.filter(Boolean) })).filter((s) => s.items.length);
@@ -210,6 +213,9 @@ function Shell() {
             <Route path="/support" element={<Support />} />
             <Route path="/support/:id" element={<SupportTicket />} />
             <Route path="/settings" element={<Settings />} />
+            <Route path="/integrations" element={<Integrations />} />
+            <Route path="/projects/:id/github" element={<ProjectGithub />} />
+            <Route path="/engineering" element={<EngineeringActivity />} />
             <Route path="/audit" element={<Audit />} />
             <Route path="/reports" element={<Reports />} />
             <Route path="/careers" element={<Careers />} />

@@ -3,10 +3,11 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ResponsiveContainer, ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, CartesianGrid, Legend } from 'recharts';
 import {
-  AlertTriangle, ArrowLeft, Calendar, CheckCircle2, CircleDot, Clock3, Flag, FolderKanban, LayoutGrid, List, MessageSquare, Plus, Send, Star, Trash2, X,
+  AlertTriangle, ArrowLeft, Calendar, CheckCircle2, CircleDot, Clock3, Flag, FolderKanban, GitPullRequest, LayoutGrid, List, MessageSquare, Plus, Send, Star, Trash2, X,
 } from 'lucide-react';
 import { Button, Card, CardBody, CardHeader, DataTable, Skeleton, EmptyState, Field, Input, Select, Textarea, Badge, Checkbox, Dialog, ConfirmDialog, useToast, cn } from '@hrms/shared-ui';
 import { api, useAuth, useList, useAction, FormDialog, PageHeader, dt, hours, timeOf, todayKtm, addDays } from '../lib.jsx';
+import { TaskGithub } from './Github.jsx';
 
 // =========================================================================== shared bits
 export const STATUS = {
@@ -250,7 +251,7 @@ function Board({ tasks, loading, onOpen, onMove, showAssignee }) {
 }
 
 // =========================================================================== task detail
-const ACT_ICON = { CREATED: Plus, COMMENT: MessageSquare, STATUS: CircleDot, PROGRESS: CircleDot, ASSIGNED: CircleDot, EDITED: CircleDot, REPORT: Send };
+const ACT_ICON = { GITHUB: GitPullRequest, CREATED: Plus, COMMENT: MessageSquare, STATUS: CircleDot, PROGRESS: CircleDot, ASSIGNED: CircleDot, EDITED: CircleDot, REPORT: Send };
 function activityText(a) {
   if (a.kind === 'CREATED') return `created the task${a.to?.assignee ? ` and assigned it to ${a.to.assignee}` : ''}`;
   if (a.kind === 'STATUS') return <>moved it from <b>{STATUS[a.from?.status]?.label}</b> to <b>{STATUS[a.to?.status]?.label}</b>{a.to?.progress != null && a.from?.progress !== a.to.progress ? ` (${a.to.progress}%)` : ''}</>;
@@ -258,10 +259,12 @@ function activityText(a) {
   if (a.kind === 'ASSIGNED') return <>reassigned it to <b>{a.to?.assignee}</b></>;
   if (a.kind === 'EDITED') return a.body?.toLowerCase();
   if (a.kind === 'REPORT') return 'logged work in a daily report';
+  if (a.kind === 'GITHUB') return 'linked work';
   return 'commented';
 }
 
 export function TaskDetail() {
+  const a = useAuth();
   const { id } = useParams();
   const nav = useNavigate();
   const qc = useQueryClient();
@@ -328,6 +331,8 @@ export function TaskDetail() {
             </Card>
           )}
 
+          {a.feature('api_integrations') && <TaskGithub task={t} canUpdate={ab.canUpdate} onChange={refresh} />}
+
           <Card>
             <CardHeader title="Activity" description={`${t.activity.length} update${t.activity.length === 1 ? '' : 's'}`} />
             <CardBody>
@@ -337,7 +342,7 @@ export function TaskDetail() {
                   return (
                     <li key={x.id} className="relative">
                       <span className={cn('absolute -left-[33px] grid size-6 place-items-center rounded-full border-2 border-white', x.kind === 'COMMENT' ? 'bg-brand-100 text-brand-700' : x.kind === 'REPORT' ? 'bg-success-50 text-success-700' : 'bg-subtle text-ink-500')}><Ico className="size-3" /></span>
-                      <p className="text-sm text-ink-700"><span className="font-medium text-ink-900">{x.author?.name ?? 'System'}</span> {activityText(x)} <span className="text-xs text-ink-400">· {dt(x.at, true)}</span></p>
+                      <p className="text-sm text-ink-700"><span className="font-medium text-ink-900">{x.author?.name ?? (x.kind === 'GITHUB' || x.body?.startsWith('By GitHub') ? 'GitHub' : 'System')}</span> {activityText(x)} <span className="text-xs text-ink-400">· {dt(x.at, true)}</span></p>
                       {x.body && x.kind !== 'EDITED' && <p className={cn('mt-1.5 whitespace-pre-wrap text-sm', x.kind === 'COMMENT' ? 'rounded-lg bg-canvas px-3 py-2 text-ink-900' : 'text-ink-500')}>{x.body}</p>}
                     </li>
                   );
@@ -845,6 +850,7 @@ export function Projects() {
               {p.endsOn && <p className="mt-2 text-xs text-ink-500">Target {dt(p.endsOn)}</p>}
               <div className="mt-auto flex gap-2 pt-4">
                 <Button size="sm" variant="secondary" className="flex-1" onClick={() => nav(`/tasks?view=all&projectId=${p.id}`)}>View tasks ({p.tasks.open} open)</Button>
+                {a.feature('api_integrations') && <Button size="sm" variant="ghost" onClick={() => nav(`/projects/${p.id}/github`)} aria-label={`${p.name} on GitHub`}><GitPullRequest className="size-4" />GitHub</Button>}
                 {a.can('projects:edit') && <Button size="sm" variant="ghost" onClick={() => setDlg(p)}>Edit</Button>}
               </div>
             </Card>

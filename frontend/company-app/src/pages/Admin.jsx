@@ -3,6 +3,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Button, Card, CardBody, CardHeader, DataTable, Skeleton, Badge, EmptyState, UsageMeter, Select, Checkbox, Textarea, Field, Input, useToast } from '@hrms/shared-ui';
 import { api, useAuth, useList, useAction, FormDialog, PageHeader, StatusBadge, KV, npr, dt, fullName } from '../lib.jsx';
+import { MyGithub } from './Github.jsx';
 
 // =========================================================================== users & roles
 const SCOPES = ['OWN', 'DIRECT_REPORTS', 'DEPARTMENT', 'BRANCH', 'COMPANY'];
@@ -352,6 +353,7 @@ export function MyProfile() {
       <div className="grid gap-4 lg:grid-cols-2">
         <Card><CardHeader title={fullName(e)} description={`${e.employeeCode} · ${e.designation?.name ?? ''}`} /><CardBody><KV items={[['Department', e.department?.name], ['Branch', e.branch?.name], ['Manager', e.manager ? fullName(e.manager) : '—'], ['Joined', dt(e.joinedOn)], ['Employment', e.employmentType?.toLowerCase()]]} /></CardBody></Card>
         <Card><CardHeader title="Personal" /><CardBody><KV items={[['Mobile', e.phone], ['Personal email', e.personalEmail], ['PAN', e.pan], ['Bank', e.bank?.bankName ? `${e.bank.bankName} ****${e.bank.last4 ?? ''}` : '—'], ['Emergency contact', ec ? `${ec.name} (${ec.relation}) ${ec.phone}` : '—']]} /></CardBody></Card>
+        <MyGithub />
       </div>
       <FormDialog open={open} onClose={() => setOpen(false)} title="Update contact details" description="For changes to your bank, PAN or job details, contact HR." initial={{ phone: e.phone ?? '', personalEmail: e.personalEmail ?? '', ecName: ec?.name ?? '', ecRelation: ec?.relation ?? '', ecPhone: ec?.phone ?? '' }}
         fields={[{ name: 'phone', label: 'Mobile' }, { name: 'personalEmail', label: 'Personal email', type: 'email' }, { name: 'ecName', label: 'Emergency contact name' }, { name: 'ecRelation', label: 'Relation' }, { name: 'ecPhone', label: 'Emergency phone' }]}

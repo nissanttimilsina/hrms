@@ -30,6 +30,7 @@ import { workforceRouter } from '../modules/workforce/workforce.routes.js';
 import { workflowsRouter } from '../modules/workflows/workflows.routes.js';
 import { directoryRouter } from '../modules/directory/directory.routes.js';
 import { assistantRouter } from '../modules/assistant/assistant.routes.js';
+import { githubPublicRouter, githubRouter, githubSelfRouter } from '../modules/github/github.routes.js';
 
 /**
  * /api/v1 route map.
@@ -48,6 +49,8 @@ export function apiRouter() {
 
   r.use('/admin/auth', platformAuthRouter);
   r.use('/admin', adminRouter, commercialAdminRouter);
+
+  r.use(githubPublicRouter); // GitHub App install redirect and signed webhooks (no workspace login)
 
   r.use(resolveHostTenant);
   r.use('/auth', tenantAuthRouter);
@@ -87,6 +90,7 @@ export function apiRouter() {
   tenant.use('/workflows', workflowsRouter);
   tenant.use('/directory', directoryRouter);
   tenant.use('/assistant', assistantRouter);
+  tenant.use('/integrations/github', githubSelfRouter, githubRouter);
   tenant.use('/', workspaceRouter); // /dashboard, /announcements, /notifications, /settings
   r.use(tenant);
 

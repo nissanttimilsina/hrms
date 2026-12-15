@@ -40,6 +40,8 @@ export function createApp() {
     maxAge: 600,
   }));
 
+  // GitHub webhooks are signed over the exact bytes sent, so that route keeps the raw body.
+  app.use('/api/v1/integrations/github/webhook', express.raw({ type: '*/*', limit: '10mb' }));
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
 

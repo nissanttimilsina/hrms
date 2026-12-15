@@ -19,6 +19,7 @@ import { Op } from 'sequelize';
 import { documentExpiryAlerts } from '../services/hr/document-alerts.js';
 import { deviceOfflineAlerts, deviceRetention } from '../services/biometric/monitor.js';
 import { attendanceAlerts, clockOutReminders } from '../services/hr/attendance-alerts.js';
+import { syncInstallation } from '../services/github/sync.js';
 import { workReminders, reportReminders } from '../services/work.service.js';
 import { subscriptionNotices } from '../services/subscription-notices.js';
 
@@ -53,6 +54,7 @@ const subscriptionWorker = new Worker(QUEUES.SUBSCRIPTIONS, async (job) => {
   if (job.name === 'device-offline') return deviceOfflineAlerts();
   if (job.name === 'attendance-alerts') return attendanceAlerts();
   if (job.name === 'clock-out-reminders') return clockOutReminders();
+  if (job.name === 'github-sync') return syncInstallation(job.data.tenantId, job.data.installationId);
   if (job.name === 'work-reminders') return workReminders();
   if (job.name === 'report-reminders') return reportReminders();
   if (job.name === 'subscription-notices') return subscriptionNotices();
