@@ -1,17 +1,24 @@
-import { app } from '../../database/index.js';
+import { app, sys } from '../../database/index.js';
 import { enqueueEmail } from '../../jobs/queues.js';
+import { env } from '../../config/env.js';
 
 /**
  * In-app notification (+ optional email) to tenant users, inside the caller's
  * tenant transaction. Emails are queued only after commit.
  */
-export async function notifyUsers(t, userIds, { type, title, body, link, email = false }) {
+export async function notifyUsers(t, userIds, { type, title, body, link, email = false, cta }) {
   const ids = [...new Set(userIds.filter(Boolean))];
   if (!ids.length) return;
   await app.Notification.bulkCreate(ids.map((userId) => ({ tenantId: t.tenantId, userId, type, title, body: body ?? null, link: link ?? null, readAt: null })), { transaction: t });
   if (email) {
     const users = await app.User.findAll({ where: { id: ids, status: 'ACTIVE' }, attributes: ['email'], transaction: t });
-    t.afterCommit(() => Promise.all(users.map((u) => enqueueEmail({ tenantId: t.tenantId, to: u.email, template: 'notification.generic', data: { title, body, url: link } }))));
+    // In-app links are paths ("/me/attendance"); an email needs the full workspace address.
+    let url = link;
+    if (link?.startsWith('/')) {
+      const tenant = await sys.Tenant.findByPk(t.tenantId, { attributes: ['slug'] });
+      url = tenant ? `https://${tenant.slug}.${env.ROOT_DOMAIN}${link}` : undefined;
+    }
+    t.afterCommit(() => Promise.all(users.map((u) => enqueueEmail({ tenantId: t.tenantId, to: u.email, template: 'notification.generic', data: { title, body, url, cta: cta ?? undefined } }))));
   }
 }
 

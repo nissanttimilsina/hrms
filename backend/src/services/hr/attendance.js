@@ -13,6 +13,8 @@ export const DEFAULT_POLICY = {
   earlyLeaveGraceMinutes: 10, earlyLeaveCountsAsLate: false,
   // Notifications: late arrival / missing punch reminders, and a manager alert at N late days in a month (0 = off).
   notifyLate: true, notifyMissingPunch: true, repeatedLateThreshold: 3,
+  // Email + in-app reminder to check out, sent at the end of each person's shift to those still checked in.
+  clockOutReminder: true, clockOutReminderMinutes: 0,
   geofence: { enabled: false, lat: null, lng: null, radiusM: 200 }, ipAllowlist: [],
 };
 

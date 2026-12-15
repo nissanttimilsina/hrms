@@ -10,7 +10,7 @@ import { systemDb, withTenant, app } from '../../database/index.js';
 import { getTenantContext, evaluateAccess } from '../subscription.service.js';
 import { getPolicy, loadCalendar } from './attendance.js';
 import { notifyUsers, usersWithPermission, userIdForEmployee } from './notify.js';
-import { localDate, addDays, toBS, bsMonthRange } from './calendar.js';
+import { localDate, addDays, toBS, bsMonthRange, localMinutes, timeToMinutes } from './calendar.js';
 import { logger } from '../../utils/logger.js';
 
 async function once(t, userIds, n) {
@@ -84,4 +84,50 @@ export async function attendanceAlerts(now = new Date()) {
     } catch (err) { logger.error({ err, tenantId: id }, 'attendance alerts failed'); }
   }
   return { date, processed };
+}
+
+/**
+ * Check-out reminder (worker, every 5 minutes): when a person's shift has ended (plus the company's chosen delay)
+ * and they are still checked in, send them one email and in-app reminder for the day. Only people who checked in
+ * and have not checked out; nobody on leave, on a weekly off or a holiday gets one. Reminders are not sent more
+ * than 3 hours after the shift ends (e.g. after the worker was down), and night shifts are skipped.
+ */
+export async function tenantClockOutReminders(tenantId, now = new Date(), tz = 'Asia/Kathmandu') {
+  return withTenant(tenantId, async (t) => {
+    const policy = await getPolicy(t);
+    if (policy.clockOutReminder === false) return { sent: 0 };
+    const date = localDate(now, tz);
+    const nowMin = localMinutes(now, tz);
+    const open = await app.AttendanceRecord.findAll({ where: { workDate: date, clockIn: { [Op.ne]: null }, clockOut: null }, transaction: t });
+    if (!open.length) return { sent: 0 };
+    const emps = await app.Employee.findAll({ where: { id: open.map((r) => r.employeeId), deletedAt: null, status: { [Op.ne]: 'TERMINATED' } }, attributes: ['id', 'branchId', 'shiftId'], transaction: t });
+    const cal = await loadCalendar(t, { from: date, to: date, policy });
+    let sent = 0;
+    for (const e of emps) {
+      const sch = cal.scheduleOn(e, date);
+      const start = timeToMinutes(sch.start); const end = timeToMinutes(sch.end);
+      if (end <= start) continue; // night shift
+      const due = end + (policy.clockOutReminderMinutes ?? 0);
+      if (nowMin < due || nowMin > due + 180) continue;
+      sent += await once(t, [await userIdForEmployee(t, e.id)], {
+        type: 'attendance.clock_out_reminder', title: `Time to check out (${sch.end}, ${date})`,
+        body: `Your working day ended at ${sch.end}. Please check out in Lishnu HRMS so today's hours are recorded. If you are working late, you can ignore this and check out when you finish.`,
+        link: '/me/attendance', email: true, cta: 'Check out now',
+      });
+    }
+    return { sent };
+  });
+}
+
+export async function clockOutReminders(now = new Date()) {
+  const tenants = await systemDb.query("SELECT id, timezone FROM tenants WHERE status = 'ACTIVE'", { type: 'SELECT' });
+  let sent = 0;
+  for (const { id, timezone } of tenants) {
+    try {
+      const ctx = await getTenantContext(id);
+      if (!ctx?.features.includes('attendance') || evaluateAccess(ctx).state === 'BLOCKED') continue;
+      sent += (await tenantClockOutReminders(id, now, timezone || 'Asia/Kathmandu')).sent;
+    } catch (err) { logger.error({ err, tenantId: id }, 'clock-out reminders failed'); }
+  }
+  return { sent };
 }

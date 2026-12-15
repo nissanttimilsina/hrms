@@ -230,6 +230,7 @@ attendanceRouter.put('/policy', requirePermission('attendance:configure'), valid
     lateRule: z.object({ enabled: z.boolean(), everyLateDays: z.number().int().min(1).max(31), deductDays: z.number().min(0).max(5).multipleOf(0.5) }).strict(),
     earlyLeaveGraceMinutes: z.number().int().min(0).max(240), earlyLeaveCountsAsLate: z.boolean(),
     notifyLate: z.boolean(), notifyMissingPunch: z.boolean(), repeatedLateThreshold: z.number().int().min(0).max(31),
+    clockOutReminder: z.boolean(), clockOutReminderMinutes: z.number().int().min(0).max(120),
     geofence: z.object({ enabled: z.boolean(), lat: z.number().min(-90).max(90).nullable(), lng: z.number().min(-180).max(180).nullable(), radiusM: z.number().int().min(20).max(50_000) })
       .refine((g) => !g.enabled || (g.lat != null && g.lng != null), 'Set the workplace location to enable geofencing'),
     ipAllowlist: z.array(z.union([z.ipv4(), z.ipv6()])).max(50),
