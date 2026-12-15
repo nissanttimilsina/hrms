@@ -7,3 +7,4 @@ export { DataTable, UsageMeter } from './components/data.jsx';
 export { describeApiError, UpgradePrompt, SubscriptionBanner, AppShell, BrandProvider } from './components/saas.jsx';
 export { formatNPR, formatDate, formatBS, formatBsAd, toBS, fromBS, bsMonthRange, ymdOf, BS_MONTHS } from './format.js';
 export { ApiError, createApiClient, qs } from './api.js';
+export { BsDateInput } from './components/bs-date.jsx';

@@ -35,8 +35,12 @@ export function bsMonthRange(year, month) {
 /** "28 Mangsir 2083" */
 export function formatBS(value) {
   if (!value) return '—';
-  const b = toBS(value);
-  return `${b.day} ${BS_MONTHS[b.month]} ${b.year}`;
+  try {
+    const b = toBS(value);
+    return `${b.day} ${BS_MONTHS[b.month]} ${b.year}`;
+  } catch { // outside the BS range the converter supports (2000-2090 BS): show AD only
+    return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${ymdOf(value)}T00:00:00Z`));
+  }
 }
 /** "28 Mangsir 2083 (14 Dec 2026)", optionally with ", 11:00". */
 export function formatBsAd(value, { withTime = false } = {}) {
@@ -44,7 +48,8 @@ export function formatBsAd(value, { withTime = false } = {}) {
   const ad = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${ymdOf(value)}T00:00:00Z`));
   const time = withTime && !(typeof value === 'string' && value.length === 10)
     ? `, ${new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: TZ }).format(new Date(value))}` : '';
-  return `${formatBS(value)} (${ad})${time}`;
+  const bs = formatBS(value);
+  return `${bs === ad ? ad : `${bs} (${ad})`}${time}`;
 }
 export function formatNPR(amount, { decimals = 0, symbol = 'NPR' } = {}) {
   if (amount == null || Number.isNaN(Number(amount))) return '—';

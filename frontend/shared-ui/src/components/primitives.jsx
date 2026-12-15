@@ -1,6 +1,6 @@
 import { forwardRef, useId, cloneElement, isValidElement } from 'react';
 import { cn } from '../cn.js';
-import { formatBS } from '../format.js';
+import { BsDateInput } from './bs-date.jsx';
 
 // --------------------------------------------------------------------------- Button
 const BTN_VARIANT = {
@@ -76,16 +76,12 @@ const controlBase = 'w-full rounded-md border bg-surface text-sm text-ink-900 pl
 const controlState = (invalid) => (invalid ? 'border-danger-600 focus:border-danger-600' : 'border-line-strong focus:border-brand-500');
 
 export const Input = forwardRef(function Input({ invalid, className, ...props }, ref) {
-  const input = <input ref={ref} className={cn(controlBase, controlState(invalid), 'h-10 px-3', className)} {...props} />;
-  // Date pickers use the browser's AD calendar; show the Bikram Sambat date under them so it can be checked.
-  if (props.type !== 'date' || !/^\d{4}-\d{2}-\d{2}$/.test(props.value ?? '')) return input;
-  const width = String(className ?? '').match(/(^|\s)(w-\S+)/g)?.join(' ');
-  return (
-    <span className={cn('flex flex-col', width ?? 'w-full')}>
-      {input}
-      <span className="mt-1 text-xs text-ink-500" aria-live="polite">{formatBS(props.value)} BS</span>
-    </span>
-  );
+  // Dates are picked on the Bikram Sambat calendar everywhere (value stays AD 'YYYY-MM-DD').
+  if (props.type === 'date') {
+    const { type, ...rest } = props; // eslint-disable-line no-unused-vars
+    return <BsDateInput ref={ref} invalid={invalid} className={className} {...rest} />;
+  }
+  return <input ref={ref} className={cn(controlBase, controlState(invalid), 'h-10 px-3', className)} {...props} />;
 });
 
 export const Textarea = forwardRef(function Textarea({ invalid, className, rows = 4, ...props }, ref) {

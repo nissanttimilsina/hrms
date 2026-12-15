@@ -434,7 +434,7 @@ export function DailyReport() {
       <PageHeader title="Daily work report" description="What you worked on, what you finished and what got in the way. Your manager reviews it and gives feedback."
         actions={<div className="flex items-center gap-2">
           <Button variant="secondary" size="sm" disabled={date <= minDate} onClick={() => setSp({ date: addDays(date, -1) })} aria-label="Previous day">‹</Button>
-          <Input type="date" value={date} min={minDate} max={todayKtm()} onChange={(e) => e.target.value && setSp({ date: e.target.value })} className="w-40" aria-label="Report date" />
+          <Input type="date" value={date} min={minDate} max={todayKtm()} onChange={(e) => e.target.value && setSp({ date: e.target.value })} className="w-64" aria-label="Report date" />
           <Button variant="secondary" size="sm" disabled={date >= todayKtm()} onClick={() => setSp({ date: addDays(date, 1) })} aria-label="Next day">›</Button>
         </div>} />
 
@@ -547,9 +547,9 @@ export function WorkReports() {
               {RTABS.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={list.params.status === k} onClick={() => list.set({ status: k })} className={cn('-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium', list.params.status === k ? 'border-brand-600 text-brand-700' : 'border-transparent text-ink-500 hover:text-ink-900')}>{l}</button>)}
             </div>
             <div className="flex items-center gap-2">
-              <Input type="date" className="w-38" value={range.from} max={range.to} onChange={(e) => { const v = { ...range, from: e.target.value }; setRange(v); list.set(v); }} aria-label="From" />
+              <Input type="date" className="w-64" value={range.from} max={range.to} onChange={(e) => { const v = { ...range, from: e.target.value }; setRange(v); list.set(v); }} aria-label="From" />
               <span className="text-ink-400">to</span>
-              <Input type="date" className="w-38" value={range.to} max={todayKtm()} onChange={(e) => { const v = { ...range, to: e.target.value }; setRange(v); list.set(v); }} aria-label="To" />
+              <Input type="date" className="w-64" value={range.to} max={todayKtm()} onChange={(e) => { const v = { ...range, to: e.target.value }; setRange(v); list.set(v); }} aria-label="To" />
             </div>
           </div>
           {list.loading ? <Skeleton className="h-64" /> : !list.rows.length ? (
