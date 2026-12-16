@@ -43,6 +43,8 @@ function buildNav(a, opts = {}) {
       f('tasks') && can('tasks:view') && { key: '/my-work/tasks', label: 'My tasks', icon: I(ListTodo) },
       f('tasks') && can('work_reports:create') && { key: '/my-work/report', label: 'Daily report', icon: I(FileText) },
       f('tasks') && { key: '/my-work/performance', label: 'My performance', icon: I(Gauge) },
+      // Employees see the projects too (read only); managers find Projects under Work.
+      f('tasks') && can('projects:view') && !(wide('tasks:view') || can('projects:create')) && { key: '/projects', label: 'Projects', icon: I(FolderKanban) },
     ] },
     me && { label: 'My space', items: [
       { key: '/me', label: 'My profile', icon: I(UserRound) },

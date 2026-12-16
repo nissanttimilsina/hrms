@@ -4,6 +4,7 @@ import { ResponsiveContainer, ComposedChart, Area, Line, XAxis, YAxis, Tooltip, 
 import { AlertTriangle, ArrowLeft, CheckCircle2, FileWarning, Hourglass, TrendingDown, Sparkles } from 'lucide-react';
 import { Card, CardBody, CardHeader, Skeleton, EmptyState, Badge, Button, cn, formatBS } from '@hrms/shared-ui';
 import { api, useAuth, PageHeader, dt } from '../lib.jsx';
+import { projectTasksPath } from './Work.jsx';
 
 const Key = ({ k }) => <span className="inline-flex shrink-0 items-center rounded-md bg-ink-900 px-1.5 py-0.5 text-[11px] font-semibold tracking-wide text-white">{k}</span>;
 const bsShort = (ymd) => { try { return formatBS(ymd).replace(/ \d{4}$/, ''); } catch { return ymd.slice(5); } };
@@ -137,7 +138,7 @@ export function ProjectProgress() {
     <>
       <button type="button" onClick={() => nav(-1)} className="mb-3 inline-flex items-center gap-1.5 text-sm text-ink-500 hover:text-ink-900"><ArrowLeft className="size-4" />Back</button>
       <PageHeader title={<span className="flex items-center gap-3">{h.name}<TrackBadge h={h} /></span>} description={trackLine(h)}
-        actions={<>{a.feature('ai_assistant') && a.can('projects:edit') && <Button variant="secondary" onClick={() => nav(`/projects/${h.id}/ai-details`)}><Sparkles className="size-4" />Write task details with AI</Button>}<Button variant="secondary" onClick={() => nav(`/tasks?view=all&projectId=${h.id}`)}>View tasks</Button></>} />
+        actions={<>{a.feature('ai_assistant') && a.can('projects:edit') && <Button variant="secondary" onClick={() => nav(`/projects/${h.id}/ai-details`)}><Sparkles className="size-4" />Write task details with AI</Button>}<Button variant="secondary" onClick={() => nav(projectTasksPath(a, h.id))}>View tasks</Button></>} />
       <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4 [&>*]:min-w-0">
         {stats.map(([l, v, sub]) => <Card key={l}><CardBody className="py-4"><p className="text-xs text-ink-500">{l}</p><p className="mt-1 text-lg font-semibold text-ink-900">{v}</p><p className="text-xs text-ink-500">{sub}</p></CardBody></Card>)}
       </div>

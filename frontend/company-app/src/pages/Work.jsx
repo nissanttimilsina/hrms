@@ -100,6 +100,8 @@ export function TaskText({ text, className }) {
     </div>
   );
 }
+/** Managers see every task of a project; others see their own tasks in it. */
+export const projectTasksPath = (a, id) => (a.wide('tasks:view') ? `/tasks?view=all&projectId=${id}` : `/my-work/tasks?projectId=${id}`);
 /** "Task 12 of 157 in MeroJodi" */
 export const orderLine = (t) => (t.project && t.seq ? `Task ${t.seq}${t.projectSize ? ` of ${t.projectSize}` : ''} in ${t.project.name}` : null);
 
@@ -895,7 +897,7 @@ function ProjectCard({ p, a, nav, status, onEdit }) {
       <div className="flex flex-1 flex-col p-5">
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
-            <button type="button" onClick={() => nav(`/tasks?view=all&projectId=${p.id}`)} className="text-left font-semibold leading-snug text-ink-900 hover:text-brand-700">{p.name}</button>
+            <button type="button" onClick={() => nav(projectTasksPath(a, p.id))} className="text-left font-semibold leading-snug text-ink-900 hover:text-brand-700">{p.name}</button>
             <p className="mt-0.5 text-xs text-ink-500">{[p.code, p.lead?.name && `Lead: ${p.lead.name}`].filter(Boolean).join(' · ')}</p>
           </div>
           <Badge tone={status[1]}>{status[0]}</Badge>
@@ -948,7 +950,7 @@ function ProjectCard({ p, a, nav, status, onEdit }) {
         )}
 
         <div className="mt-auto flex gap-2 pt-4">
-          <Button size="sm" variant="secondary" className="flex-1" onClick={() => nav(`/tasks?view=all&projectId=${p.id}`)}>View tasks ({p.tasks.open} open)</Button>
+          <Button size="sm" variant="secondary" className="flex-1" onClick={() => nav(projectTasksPath(a, p.id))}>{a.wide('tasks:view') ? `View tasks (${p.tasks.open} open)` : 'My tasks in it'}</Button>
           <Button size="sm" variant="secondary" onClick={() => nav(`/projects/${p.id}/progress`)} aria-label="Burn-down and progress">Progress</Button>
           {a.can('projects:edit') && <Button size="sm" variant="ghost" onClick={onEdit}>Edit</Button>}
         </div>
