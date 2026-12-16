@@ -26,6 +26,7 @@ import { Devices } from './pages/Devices.jsx';
 import { Tasks, TaskDetail, DailyReport, WorkReports, WorkReportDetail, Performance, EmployeePerformance, Projects } from './pages/Work.jsx';
 import { Assistant } from './pages/Assistant.jsx';
 import { Today } from './pages/Today.jsx';
+import { ProjectProgress } from './pages/TeamSummary.jsx';
 import { Integrations, ProjectGithub, EngineeringActivity } from './pages/Github.jsx';
 import { Access, Announcements, Billing, Support, SupportTicket, Settings, Audit, MyProfile } from './pages/Admin.jsx';
 import './styles.css';
@@ -220,6 +221,7 @@ function Shell() {
             <Route path="/settings" element={<Settings />} />
             <Route path="/integrations" element={<Integrations />} />
             <Route path="/projects/:id/github" element={<ProjectGithub />} />
+            <Route path="/projects/:id/progress" element={<ProjectProgress />} />
             <Route path="/engineering" element={<EngineeringActivity />} />
             <Route path="/audit" element={<Audit />} />
             <Route path="/reports" element={<Reports />} />

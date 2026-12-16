@@ -946,6 +946,7 @@ function ProjectCard({ p, a, nav, status, onEdit }) {
 
         <div className="mt-auto flex gap-2 pt-4">
           <Button size="sm" variant="secondary" className="flex-1" onClick={() => nav(`/tasks?view=all&projectId=${p.id}`)}>View tasks ({p.tasks.open} open)</Button>
+          <Button size="sm" variant="secondary" onClick={() => nav(`/projects/${p.id}/progress`)} aria-label="Burn-down and progress">Progress</Button>
           {a.can('projects:edit') && <Button size="sm" variant="ghost" onClick={onEdit}>Edit</Button>}
         </div>
       </div>

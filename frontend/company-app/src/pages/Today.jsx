@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { TeamOverview } from './TeamSummary.jsx';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ArrowRight, CheckCircle2, Clock3, Copy, Hourglass, ListOrdered, Play, Send, Sun } from 'lucide-react';
 import { Button, Card, CardBody, CardHeader, Skeleton, EmptyState, Field, Select, Textarea, Badge, Dialog, useToast, cn } from '@hrms/shared-ui';
@@ -51,11 +52,13 @@ export function Today() {
   const [sp, setSp] = useSearchParams();
   const canPick = a.can('tasks:create') && a.wide('tasks:view');
   const { data: people = [] } = useAssignees(canPick);
+  const loc = useLocation();
+  const teamMode = loc.pathname === '/team-today';
   const who = sp.get('employeeId') ?? '';
   const self = !who || who === a.employeeId;
   const { data: d, isPending, error } = useQuery({
     queryKey: ['day-plan', who], queryFn: () => api.get(`/tasks/today${who ? `?employeeId=${who}` : ''}`),
-    refetchInterval: 30_000, enabled: !!(who || a.employeeId),
+    refetchInterval: 30_000, enabled: !!(who || (a.employeeId && !teamMode)),
   });
   const [prompt, setPrompt] = useState(null);
   const [note, setNote] = useState('');
@@ -66,9 +69,18 @@ export function Today() {
   const startTimed = useAction((k) => api.post(`/tasks/${k.id}/timer/start`), { invalidate: [['day-plan'], '/tasks', ['tasks-summary'], ['task']] });
 
   const picker = canPick && people.length > 1 && (
-    <div className="w-56"><Select aria-label="Whose day" value={who || a.employeeId || ''} onChange={(e) => setSp((p) => { if (e.target.value && e.target.value !== a.employeeId) p.set('employeeId', e.target.value); else p.delete('employeeId'); return p; })}
-      placeholder="Choose a person" options={people.map((p) => ({ value: p.id, label: p.id === a.employeeId ? `${p.name} (me)` : p.name }))} /></div>
+    <div className="w-56"><Select aria-label="Whose day" value={who || (teamMode ? '' : a.employeeId) || ''} onChange={(e) => setSp((p) => { if (e.target.value && (teamMode || e.target.value !== a.employeeId)) p.set('employeeId', e.target.value); else p.delete('employeeId'); return p; })}
+      placeholder={teamMode ? 'Whole team' : 'Choose a person'} options={people.map((p) => ({ value: p.id, label: p.id === a.employeeId ? `${p.name} (me)` : p.name }))} /></div>
   );
+  const pick = (id) => setSp((p) => { if (id) p.set('employeeId', id); else p.delete('employeeId'); return p; });
+  if (teamMode && !who) {
+    return (
+      <>
+        <PageHeader title="Team today" description="Each person's work for today, what they finished, what is stuck, and whether projects will finish on time." actions={picker} />
+        <TeamOverview onPick={pick} />
+      </>
+    );
+  }
   if (!a.employeeId && !who) {
     return (<><PageHeader title="Today" actions={picker} /><EmptyState icon={<Sun className="size-5" />} title="Choose a person" description="Your login is not linked to an employee profile. Pick someone to see their day." /></>);
   }

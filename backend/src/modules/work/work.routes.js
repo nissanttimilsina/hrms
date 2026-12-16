@@ -16,6 +16,7 @@ import { asyncHandler, ok, created, pageMeta, patchOf } from '../../utils/http.j
 import { NotFound, Forbidden, BadRequest, Conflict } from '../../utils/errors.js';
 import { githubForTask, linkByUrl } from '../github/github.routes.js';
 import { dayPlan } from '../../services/work-plan.js';
+import { teamSummary, projectHealth } from '../../services/work-summary.js';
 import {
   startTimer, stopTimer, presentTimer, runningTimer, checklistOf, syncChecklistProgress, dependenciesOf, addDependency, notifyUnblocked, wrapUpDraft,
 } from '../../services/task-extras.js';
@@ -202,6 +203,16 @@ tasksRouter.get('/today', requirePermission('tasks:view'), validate({ query: z.o
       waiting: plan.waiting.map((k) => ({ ...p(k), waitingOn: plan.blockers.get(k.id) ?? [] })),
       blockers: undefined,
     };
+  });
+  return ok(res, out);
+}));
+
+/** Team overview for managers: each person in their tasks:view scope, and project health. */
+tasksRouter.get('/team-summary', requirePermission('tasks:view'), asyncHandler(async (req, res) => {
+  const out = await req.tx(async (t) => {
+    const ids = await employeeIdsInScope(t, req.auth.grants.get('tasks:view')?.scopes, req.auth.principal);
+    if (ids !== null && ids.length <= 1) throw Forbidden('The team overview is for people who manage others');
+    return teamSummary(t, { employeeIds: ids, tz: req.auth.ctx.tenant.timezone });
   });
   return ok(res, out);
 }));
@@ -525,6 +536,16 @@ projectsRouter.get('/', requirePermission('projects:view'), validate({ query: z.
   });
   return ok(res, out);
 }));
+/** Progress, burn-down, speed and expected finish for one project. */
+projectsRouter.get('/:id/health', requirePermission('projects:view'), validate(idParam), asyncHandler(async (req, res) => {
+  const out = await req.tx(async (t) => {
+    const p = await app.Project.findOne({ where: { id: req.params.id, deletedAt: null }, transaction: t });
+    if (!p) throw NotFound('Project');
+    return projectHealth(t, p, { tz: req.auth.ctx.tenant.timezone });
+  });
+  return ok(res, out);
+}));
+
 projectsRouter.post('/', requirePermission('projects:create'), validate({ body: projectBody }), asyncHandler(async (req, res) => {
   const p = await req.tx(async (t) => {
     if (req.body.code && await app.Project.count({ where: { code: req.body.code, deletedAt: null }, transaction: t })) throw Conflict('A project with this code already exists', 'DUPLICATE', [{ path: 'code', message: 'Already used' }]);
