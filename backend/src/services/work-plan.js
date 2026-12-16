@@ -14,6 +14,7 @@ import { localDate, localMinutes, timeToMinutes, formatBsAd } from './hr/calenda
 import { notifyUsers, userIdForEmployee } from './hr/notify.js';
 import { getTenantContext, evaluateAccess } from './subscription.service.js';
 import { label } from './work.service.js';
+import { openBlockersFor, presentTimer } from './task-extras.js';
 import { logger } from '../utils/logger.js';
 
 const PROJECT = () => ({ model: app.Project, as: 'project', attributes: ['id', 'name', 'color', 'code', 'endsOn'] });
@@ -38,9 +39,11 @@ const remainingMin = (k) => {
  * Pure planner (exported for tests). tasks: open tasks of one person with `project` loaded.
  * Returns { queue, today, next, review, blocked, current, overdue }.
  */
-export function planTasks(tasks, date, dayMinutes = 390) {
+export function planTasks(tasks, date, dayMinutes = 390, blockers = new Map()) {
   const isOverdue = (k) => !!k.dueOn && k.dueOn < date;
-  const active = tasks.filter((k) => k.status === 'TODO' || k.status === 'IN_PROGRESS');
+  // A task not started yet that still waits for someone else's task is not ready: it waits aside.
+  const notReady = (k) => k.status === 'TODO' && (blockers.get(k.id)?.length ?? 0) > 0;
+  const active = tasks.filter((k) => (k.status === 'TODO' || k.status === 'IN_PROGRESS') && !notReady(k));
   // Project deadline = its nearest open task due date, or the project's end date.
   const deadline = new Map();
   for (const k of active) {
@@ -76,6 +79,7 @@ export function planTasks(tasks, date, dayMinutes = 390) {
     current: today[0] ?? null,
     review: tasks.filter((k) => k.status === 'IN_REVIEW').sort(cmp),
     blocked: tasks.filter((k) => k.status === 'BLOCKED').sort(cmp),
+    waiting: tasks.filter(notReady).sort(cmp),
     overdue: tasks.filter(isOverdue).length,
     plannedMinutes: used,
   };
@@ -97,7 +101,8 @@ export async function dayPlan(t, employeeId, { tz = 'Asia/Kathmandu', now = new 
   const tasks = await app.Task.findAll({ where: { deletedAt: null, assigneeId: employeeId, status: ['TODO', 'IN_PROGRESS', 'IN_REVIEW', 'BLOCKED'] }, include: [PROJECT()], transaction: t });
   const doneToday = (await app.Task.findAll({ where: { deletedAt: null, assigneeId: employeeId, status: 'DONE', completedAt: { [Op.gte]: new Date(now.getTime() - 26 * 3600_000) } }, include: [PROJECT()], order: [['completedAt', 'DESC']], transaction: t }))
     .filter((k) => localDate(new Date(k.completedAt), tz) === date);
-  const plan = planTasks(tasks, date, dayMinutes);
+  const blockers = await openBlockersFor(t, tasks.map((k) => k.id));
+  const plan = planTasks(tasks, date, dayMinutes, blockers);
 
   // Progress per project the person has work in: their own done/total and the project's size (for "12 of 157").
   const projectIds = [...new Set([...tasks, ...doneToday].map((k) => k.projectId).filter(Boolean))];
@@ -118,7 +123,8 @@ export async function dayPlan(t, employeeId, { tz = 'Asia/Kathmandu', now = new 
     date, employee: { id: employee.id, name: `${employee.firstName} ${employee.lastName}` },
     day: { type: onLeave && !onLeave.halfDay ? 'LEAVE' : day.type, halfDayLeave: !!onLeave?.halfDay, holiday: day.name ?? null, start: sch.start, end: sch.end, minutes: dayMinutes },
     plannedMinutes: plan.plannedMinutes, overdue: plan.overdue,
-    current: plan.current, today: plan.today, next: plan.next, review: plan.review, blocked: plan.blocked, doneToday, projects,
+    current: plan.current, today: plan.today, next: plan.next, review: plan.review, blocked: plan.blocked, waiting: plan.waiting, blockers, doneToday, projects,
+    timer: await presentTimer(t, employeeId, now),
   };
 }
 

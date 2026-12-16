@@ -16,6 +16,9 @@ import { asyncHandler, ok, created, pageMeta, patchOf } from '../../utils/http.j
 import { NotFound, Forbidden, BadRequest, Conflict } from '../../utils/errors.js';
 import { githubForTask, linkByUrl } from '../github/github.routes.js';
 import { dayPlan } from '../../services/work-plan.js';
+import {
+  startTimer, stopTimer, presentTimer, runningTimer, checklistOf, syncChecklistProgress, dependenciesOf, addDependency, notifyUnblocked, wrapUpDraft,
+} from '../../services/task-extras.js';
 
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const idParam = { params: z.object({ id: z.string().uuid() }) };
@@ -28,7 +31,7 @@ function presentTask(k, extra = {}) {
   return {
     id: j.id, key: label(j), number: j.number, seq: j.seq ?? null, title: j.title, description: j.description, priority: j.priority, status: j.status,
     progress: j.progress, requiresReview: j.requiresReview, startOn: j.startOn, dueOn: j.dueOn, estimateHours: j.estimateHours != null ? Number(j.estimateHours) : null,
-    loggedHours: Number(j.loggedHours ?? 0), tags: j.tags ?? [], blockedReason: j.blockedReason, completedAt: j.completedAt, createdAt: j.createdAt, updatedAt: j.updatedAt,
+    loggedHours: Number(j.loggedHours ?? 0), trackedMinutes: j.trackedMinutes ?? 0, tags: j.tags ?? [], blockedReason: j.blockedReason, completedAt: j.completedAt, createdAt: j.createdAt, updatedAt: j.updatedAt,
     assignee: j.assignee ? { id: j.assignee.id, name: name(j.assignee), employeeCode: j.assignee.employeeCode } : { id: j.assigneeId },
     project: j.project ? { id: j.project.id, name: j.project.name, color: j.project.color, code: j.project.code ?? null } : null,
     createdBy: j.creator ? { id: j.creator.id, name: j.creator.fullName } : { id: j.createdBy },
@@ -196,9 +199,21 @@ tasksRouter.get('/today', requirePermission('tasks:view'), validate({ query: z.o
       ...plan, current: plan.current ? p(plan.current) : null,
       today: plan.today.map(p), next: plan.next.slice(0, 10).map(p), nextCount: plan.next.length,
       review: plan.review.map(p), blocked: plan.blocked.map(p), doneToday: plan.doneToday.map(p),
+      waiting: plan.waiting.map((k) => ({ ...p(k), waitingOn: plan.blockers.get(k.id) ?? [] })),
+      blockers: undefined,
     };
   });
   return ok(res, out);
+}));
+
+/** My running timer, if any. */
+tasksRouter.get('/timer', requirePermission('tasks:view'), asyncHandler(async (req, res) => {
+  const out = await req.tx((t) => presentTimer(t, req.auth.principal.employeeId));
+  return ok(res, out);
+}));
+tasksRouter.post('/timer/stop', requirePermission('tasks:edit'), asyncHandler(async (req, res) => {
+  const e = await req.tx((t) => stopTimer(t, req.auth.principal.employeeId));
+  return ok(res, { stopped: !!e, minutes: e?.minutes ?? 0 });
 }));
 
 async function loadTask(req, t) {
@@ -221,6 +236,9 @@ tasksRouter.get('/:id', requirePermission('tasks:view'), validate(idParam), asyn
       activity: activity.map((a) => ({ id: a.id, kind: a.kind, body: a.body, from: a.fromValue, to: a.toValue, at: a.createdAt, author: a.author ? { id: a.author.id, name: a.author.fullName } : null })),
       reportEntries, github,
       projectSize: k.projectId ? await app.Task.count({ where: { projectId: k.projectId, deletedAt: null }, transaction: t }) : null,
+      checklist: await checklistOf(t, k.id),
+      ...(await dependenciesOf(t, k.id)),
+      timer: ab.isAssignee ? await (async () => { const r = await runningTimer(t, req.auth.principal.employeeId); return r?.taskId === k.id ? { startedAt: r.startedAt } : null; })() : null,
     });
   });
   return ok(res, out);
@@ -245,6 +263,90 @@ tasksRouter.delete('/:id/github/:itemId', requirePermission('tasks:edit'), valid
     await app.TaskActivity.create({ tenantId: k.tenantId, taskId: k.id, authorId: req.auth.userId, kind: 'GITHUB', body: `Unlinked ${item.kind === 'PR' ? 'pull request' : 'issue'} #${item.number}: ${item.title}` }, { transaction: t });
   });
   return ok(res, { unlinked: true });
+}));
+
+// ---------------------------------------------------------------- timer, checklist, waiting on
+tasksRouter.post('/:id/timer/start', requirePermission('tasks:edit'), validate(idParam), asyncHandler(async (req, res) => {
+  const out = await req.tx(async (t) => {
+    const { k, ab } = await loadTask(req, t);
+    if (!ab.isAssignee) throw Forbidden('Only the person doing the task can start its timer');
+    if (!['TODO', 'IN_PROGRESS'].includes(k.status)) throw BadRequest('Start the timer on a task that is to do or in progress');
+    await startTimer(t, k, req.auth.principal.employeeId);
+    if (k.status === 'TODO') {
+      await k.update({ status: 'IN_PROGRESS' }, { transaction: t });
+      await logActivity(t, req, k, 'STATUS', { from: { status: 'TODO', progress: k.progress }, to: { status: 'IN_PROGRESS', progress: k.progress } });
+    }
+    return presentTimer(t, req.auth.principal.employeeId);
+  });
+  return ok(res, out);
+}));
+
+const stepBody = z.object({ title: z.string().trim().min(1).max(300).optional(), titles: z.array(z.string().trim().min(1).max(300)).min(1).max(50).optional() }).strict()
+  .refine((b) => b.title || b.titles, 'Write the step');
+tasksRouter.post('/:id/checklist', requirePermission('tasks:edit'), validate({ ...idParam, body: stepBody }), asyncHandler(async (req, res) => {
+  const out = await req.tx(async (t) => {
+    const { k, ab } = await loadTask(req, t);
+    if (!ab.canUpdate) throw Forbidden('Only the assignee or a manager can add steps');
+    const titles = req.body.titles ?? [req.body.title];
+    const max = (await app.TaskChecklistItem.max('sort', { where: { taskId: k.id }, transaction: t })) ?? 0;
+    if ((await app.TaskChecklistItem.count({ where: { taskId: k.id }, transaction: t })) + titles.length > 50) throw BadRequest('A task can have up to 50 steps');
+    await app.TaskChecklistItem.bulkCreate(titles.map((title, i) => ({ tenantId: k.tenantId, taskId: k.id, title, sort: max + i + 1 })), { transaction: t });
+    await syncChecklistProgress(t, k);
+    return checklistOf(t, k.id);
+  });
+  return created(res, out);
+}));
+tasksRouter.patch('/:id/checklist/:itemId', requirePermission('tasks:edit'), validate({ params: z.object({ id: z.string().uuid(), itemId: z.string().uuid() }), body: z.object({ done: z.boolean().optional(), title: z.string().trim().min(1).max(300).optional() }).strict() }), asyncHandler(async (req, res) => {
+  const out = await req.tx(async (t) => {
+    const { k, ab } = await loadTask(req, t);
+    if (!ab.canUpdate) throw Forbidden('Only the assignee or a manager can tick steps');
+    const item = await app.TaskChecklistItem.findOne({ where: { id: req.params.itemId, taskId: k.id }, transaction: t });
+    if (!item) throw NotFound('Step');
+    const patch = {};
+    if (req.body.title !== undefined) patch.title = req.body.title;
+    if (req.body.done !== undefined && req.body.done !== item.done) Object.assign(patch, { done: req.body.done, doneAt: req.body.done ? new Date() : null, doneBy: req.body.done ? req.auth.userId : null });
+    await item.update(patch, { transaction: t });
+    const before = k.progress;
+    const pct = await syncChecklistProgress(t, k);
+    if (pct != null && pct !== before) await logActivity(t, req, k, 'PROGRESS', { from: { progress: before }, to: { progress: pct }, body: patch.done !== undefined ? `${patch.done ? 'Ticked' : 'Unticked'}: ${item.title}` : null });
+    return { checklist: await checklistOf(t, k.id), progress: k.progress, status: k.status };
+  });
+  return ok(res, out);
+}));
+tasksRouter.delete('/:id/checklist/:itemId', requirePermission('tasks:edit'), validate({ params: z.object({ id: z.string().uuid(), itemId: z.string().uuid() }) }), asyncHandler(async (req, res) => {
+  const out = await req.tx(async (t) => {
+    const { k, ab } = await loadTask(req, t);
+    if (!ab.canUpdate) throw Forbidden('Only the assignee or a manager can remove steps');
+    await app.TaskChecklistItem.destroy({ where: { id: req.params.itemId, taskId: k.id }, transaction: t });
+    await syncChecklistProgress(t, k);
+    return checklistOf(t, k.id);
+  });
+  return ok(res, out);
+}));
+
+/** "This task waits for <other>". dependsOn: a key such as MJ-9 or T-110, or a task id. Managers only. */
+tasksRouter.post('/:id/dependencies', requirePermission('tasks:edit'), validate({ ...idParam, body: z.object({ dependsOn: z.string().trim().min(2).max(60) }).strict() }), asyncHandler(async (req, res) => {
+  const out = await req.tx(async (t) => {
+    const { k, ab } = await loadTask(req, t);
+    if (!ab.canManage) throw Forbidden('Only the person who assigned this task or a manager can change what it waits for', 'NOT_TASK_MANAGER');
+    const v = req.body.dependsOn;
+    const [ref] = refsIn(v);
+    const other = /^[0-9a-f-]{36}$/i.test(v) ? await app.Task.findOne({ where: { id: v, deletedAt: null }, transaction: t }) : ref ? await findTaskByRef(t, ref) : null;
+    if (!other) throw BadRequest(`No task ${v}`, [{ path: 'dependsOn', message: 'Task not found. Use its key, such as MJ-9.' }]);
+    const { created: made } = await addDependency(t, k, other, req.auth.userId);
+    if (made) await logActivity(t, req, k, 'EDITED', { body: `Now waits for ${label(other, other.projectId ? await app.Project.findByPk(other.projectId, { attributes: ['code'], transaction: t }) : null)} ${other.title}`.slice(0, 300) });
+    return dependenciesOf(t, k.id);
+  });
+  return ok(res, out);
+}));
+tasksRouter.delete('/:id/dependencies/:linkId', requirePermission('tasks:edit'), validate({ params: z.object({ id: z.string().uuid(), linkId: z.string().uuid() }) }), asyncHandler(async (req, res) => {
+  const out = await req.tx(async (t) => {
+    const { k, ab } = await loadTask(req, t);
+    if (!ab.canManage) throw Forbidden('Only the person who assigned this task or a manager can change what it waits for', 'NOT_TASK_MANAGER');
+    await app.TaskDependency.destroy({ where: { id: req.params.linkId, [Op.or]: [{ taskId: k.id }, { dependsOnId: k.id }] }, transaction: t });
+    return dependenciesOf(t, k.id);
+  });
+  return ok(res, out);
 }));
 
 const patchBody = z.object({
@@ -315,6 +417,12 @@ tasksRouter.patch('/:id', requirePermission('tasks:edit'), validate({ ...idParam
       const pos = await moveTaskTo(t, k, b.position);
       await logActivity(t, req, k, 'EDITED', { body: `Moved to number ${pos} in the order`, from: { seq: before.seq }, to: { seq: pos } });
     }
+    if (before.status !== status && ab.isAssignee && req.auth.principal.employeeId) {
+      const me = req.auth.principal.employeeId;
+      if (before.status === 'TODO' && status === 'IN_PROGRESS') await startTimer(t, k, me);
+      else if (!['TODO', 'IN_PROGRESS'].includes(status)) { const r = await runningTimer(t, me); if (r?.taskId === k.id) await stopTimer(t, me); }
+    }
+    if (before.status !== status && status === 'DONE') await notifyUnblocked(t, k);
     if (before.status !== status) await logActivity(t, req, k, 'STATUS', { from: { status: before.status, progress: before.progress }, to: { status, progress }, body: b.note ?? (status === 'BLOCKED' ? patch.blockedReason : null) });
     else if (before.progress !== progress) await logActivity(t, req, k, 'PROGRESS', { from: { progress: before.progress }, to: { progress }, body: b.note ?? null });
     else if (b.note) await logActivity(t, req, k, 'COMMENT', { body: b.note });
@@ -475,6 +583,28 @@ workReportsRouter.get('/mine', requirePermission('work_reports:create'), validat
       tasks: tasks.map((k) => presentTask(k)), attendance: att,
       recent: recent.map((x) => ({ id: x.id, date: x.reportDate, status: x.status, rating: x.rating, feedback: x.feedback, hours: Number(x.hours) })),
     };
+  });
+  return ok(res, out);
+}));
+
+/** End-of-day wrap-up: today's work built from task activity and the timer, ready to save as the report. */
+workReportsRouter.get('/mine/draft', requirePermission('work_reports:create'), asyncHandler(async (req, res) => {
+  const emp = req.auth.principal.employeeId;
+  if (!emp) throw BadRequest('Your login is not linked to an employee record');
+  const tz = req.auth.ctx.tenant.timezone;
+  const now = new Date();
+  const out = await req.tx(async (t) => {
+    const date = localDate(now, tz);
+    const report = await app.WorkReport.findOne({ where: { employeeId: emp, reportDate: date }, attributes: ['id', 'status'], transaction: t });
+    const att = await app.AttendanceRecord.findOne({ where: { employeeId: emp, workDate: date }, attributes: ['clockIn', 'clockOut', 'workedMinutes'], transaction: t });
+    let worked = null;
+    if (att?.clockIn) {
+      if (att.clockOut && att.workedMinutes) worked = att.workedMinutes;
+      else { const m = Math.round(((att.clockOut ? new Date(att.clockOut) : now) - new Date(att.clockIn)) / 60_000); worked = Math.max(0, m); }
+    }
+    const plan = await dayPlan(t, emp, { tz, now });
+    const draft = await wrapUpDraft(t, emp, { tz, now, workedMinutes: worked, nextTasks: plan ? [...plan.today, ...plan.next] : [] });
+    return { ...draft, report: report ? { id: report.id, status: report.status } : null, editable: !report || ['DRAFT', 'CHANGES_REQUESTED'].includes(report.status), timer: plan?.timer ?? null };
   });
   return ok(res, out);
 }));

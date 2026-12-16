@@ -8,6 +8,7 @@ import {
 import { Button, Card, CardBody, CardHeader, DataTable, Skeleton, EmptyState, Field, Input, Select, Textarea, Badge, Checkbox, Dialog, ConfirmDialog, useToast, cn } from '@hrms/shared-ui';
 import { api, useAuth, useList, useAction, FormDialog, PageHeader, dt, hours, timeOf, todayKtm, addDays } from '../lib.jsx';
 import { TaskGithub } from './Github.jsx';
+import { TaskChecklist, TaskDependencies, TimerButton, spent } from './TaskExtras.jsx';
 
 // =========================================================================== shared bits
 export const STATUS = {
@@ -297,7 +298,7 @@ function activityText(a) {
   if (a.kind === 'STATUS') return <>moved it from <b>{STATUS[a.from?.status]?.label}</b> to <b>{STATUS[a.to?.status]?.label}</b>{a.to?.progress != null && a.from?.progress !== a.to.progress ? ` (${a.to.progress}%)` : ''}</>;
   if (a.kind === 'PROGRESS') return <>updated progress from {a.from?.progress}% to <b>{a.to?.progress}%</b></>;
   if (a.kind === 'ASSIGNED') return <>reassigned it to <b>{a.to?.assignee}</b></>;
-  if (a.kind === 'EDITED') return a.body?.toLowerCase();
+  if (a.kind === 'EDITED') return a.body ? a.body[0].toLowerCase() + a.body.slice(1) : '';
   if (a.kind === 'REPORT') return 'logged work in a daily report';
   if (a.kind === 'GITHUB') return 'linked work';
   return 'commented';
@@ -353,11 +354,19 @@ export function TaskDetail() {
               </div>
               <TaskText text={t.description} />
               {t.status === 'BLOCKED' && t.blockedReason && <p className="flex items-start gap-2 rounded-lg bg-danger-50 p-3 text-sm text-danger-700"><AlertTriangle className="mt-0.5 size-4 shrink-0" />{t.blockedReason}</p>}
-              {actions.length > 0 && <div className="flex flex-wrap gap-2 border-t border-line pt-4">{actions.map(([l, fn, v]) => <Button key={l} variant={v} size="sm" loading={patch.isPending} onClick={fn}>{l}</Button>)}</div>}
+              {(actions.length > 0 || (ab.isAssignee && t.status === 'IN_PROGRESS')) && (
+                <div className="flex flex-wrap gap-2 border-t border-line pt-4">
+                  {actions.map(([l, fn, v]) => <Button key={l} variant={v} size="sm" loading={patch.isPending} onClick={fn}>{l}</Button>)}
+                  {ab.isAssignee && t.status === 'IN_PROGRESS' && <TimerButton taskId={t.id} startedAt={t.timer?.startedAt} onChange={refresh} />}
+                </div>
+              )}
             </CardBody>
           </Card>
 
-          {ab.canUpdate && open && (
+          <TaskChecklist task={t} canUpdate={ab.canUpdate && open} onChange={refresh} />
+          <TaskDependencies task={t} canManage={ab.canManage} onChange={refresh} />
+
+          {ab.canUpdate && open && !t.checklist?.length && (
             <Card>
               <CardHeader title="Progress" description="Move the slider to how far the work is, then save. It is also updated from your daily report." />
               <CardBody>
@@ -417,6 +426,7 @@ export function TaskDetail() {
                 <div className="flex justify-between text-xs text-ink-500"><span>Hours logged</span><span className="tabular-nums">{t.loggedHours}{t.estimateHours ? ` of ${t.estimateHours}` : ''} h</span></div>
                 {t.estimateHours > 0 && <ProgressBar value={(t.loggedHours / t.estimateHours) * 100} className="mt-1.5 h-2" tone={t.loggedHours > t.estimateHours ? 'bg-warning-600' : 'bg-ink-400'} />}
               </div>
+              {t.trackedMinutes > 0 && <div className="flex justify-between text-xs text-ink-500"><span>Time on the timer</span><span className="tabular-nums font-medium text-ink-900">{spent(t.trackedMinutes)}</span></div>}
               {t.completedAt && <div><p className="text-xs text-ink-500">Completed</p><p className="mt-1 font-medium">{dt(t.completedAt, true)}</p></div>}
               <p className="text-xs text-ink-400">Created {dt(t.createdAt, true)}</p>
             </CardBody>

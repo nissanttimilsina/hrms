@@ -6,6 +6,7 @@ import { Button, Card, CardBody, CardHeader, Skeleton, EmptyState, Field, Select
 import { api, useAuth, useAction, PageHeader, dt } from '../lib.jsx';
 import { StatusPill, PriorityFlag, ProgressBar, DueLabel, TaskText, useAssignees } from './Work.jsx';
 import { branchName } from './Github.jsx';
+import { TimerButton } from './TaskExtras.jsx';
 
 const est = (k) => (k.estimateHours ? `${k.estimateHours} h` : null);
 const mins = (m) => (m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}` : `${m} min`);
@@ -53,15 +54,16 @@ export function Today() {
   const who = sp.get('employeeId') ?? '';
   const self = !who || who === a.employeeId;
   const { data: d, isPending, error } = useQuery({
-    queryKey: ['today', who], queryFn: () => api.get(`/tasks/today${who ? `?employeeId=${who}` : ''}`),
+    queryKey: ['day-plan', who], queryFn: () => api.get(`/tasks/today${who ? `?employeeId=${who}` : ''}`),
     refetchInterval: 30_000, enabled: !!(who || a.employeeId),
   });
   const [prompt, setPrompt] = useState(null);
   const [note, setNote] = useState('');
   const patch = useAction(({ id, ...b }) => api.patch(`/tasks/${id}`, b), {
-    invalidate: [['today'], '/tasks', ['tasks-summary'], ['task']],
+    invalidate: [['day-plan'], '/tasks', ['tasks-summary'], ['task']],
     onDone: () => { setPrompt(null); setNote(''); },
   });
+  const startTimed = useAction((k) => api.post(`/tasks/${k.id}/timer/start`), { invalidate: [['day-plan'], '/tasks', ['tasks-summary'], ['task']] });
 
   const picker = canPick && people.length > 1 && (
     <div className="w-56"><Select aria-label="Whose day" value={who || a.employeeId || ''} onChange={(e) => setSp((p) => { if (e.target.value && e.target.value !== a.employeeId) p.set('employeeId', e.target.value); else p.delete('employeeId'); return p; })}
@@ -92,7 +94,9 @@ export function Today() {
       },
     });
   };
-  const start = (k) => patch.mutate({ id: k.id, status: 'IN_PROGRESS' }, { onSuccess: () => toast.success(`Started ${k.key}`, 'Copy the branch name and open a pull request when it is ready.') });
+  const start = (k) => (self
+    ? startTimed.mutate(k, { onSuccess: () => toast.success(`Started ${k.key}`, 'The timer is running. Copy the branch name and work on that branch.') })
+    : patch.mutate({ id: k.id, status: 'IN_PROGRESS' }, { onSuccess: () => toast.success(`Started ${k.key}`) }));
   const copy = async (k) => { try { await navigator.clipboard.writeText(branchName(k)); toast.success('Branch name copied', branchName(k)); } catch { toast.error('Could not copy. Select the name and copy it.'); } };
   const canAct = () => self || a.can('tasks:create');
   const listN = d.today.length;
@@ -129,8 +133,9 @@ export function Today() {
                   </div>
                 )}
                 <div className="flex flex-wrap gap-2 border-t border-line pt-4">
-                  {canAct(cur) && cur.status === 'TODO' && <Button loading={patch.isPending} onClick={() => start(cur)}><Play className="size-4" />Start this task</Button>}
+                  {canAct(cur) && cur.status === 'TODO' && <Button loading={patch.isPending || startTimed.isPending} onClick={() => start(cur)}><Play className="size-4" />Start this task</Button>}
                   {canAct(cur) && cur.status === 'IN_PROGRESS' && <Button loading={patch.isPending} onClick={() => finish(cur)}>{cur.requiresReview && self ? <><Send className="size-4" />Send for review</> : <><CheckCircle2 className="size-4" />Mark as done</>}</Button>}
+                  {self && cur.status === 'IN_PROGRESS' && <TimerButton taskId={cur.id} startedAt={d.timer?.taskId === cur.id ? d.timer.startedAt : null} onChange={() => qc.invalidateQueries({ queryKey: ['day-plan'] })} size="md" />}
                   {canAct(cur) && <Button variant="secondary" onClick={() => setPrompt({ k: cur, status: 'BLOCKED', title: `What is blocking ${cur.key}?`, label: 'Reason', required: true, button: 'Mark as blocked' })}><AlertTriangle className="size-4" />I am stuck</Button>}
                   <Button variant="ghost" onClick={() => nav(`/tasks/${cur.id}`)}>Open task<ArrowRight className="size-4" /></Button>
                 </div>
@@ -201,6 +206,20 @@ export function Today() {
               </Card>
             );
           })}
+
+          {d.waiting.length > 0 && (
+            <Card>
+              <CardHeader title="Waiting on others" description="These start when the work they need is done. You will be told." />
+              <CardBody className="space-y-2.5 py-3">
+                {d.waiting.map((k) => (
+                  <Link key={k.id} to={`/tasks/${k.id}`} className="block rounded-lg border border-line px-3 py-2 text-sm hover:bg-subtle">
+                    <span className="flex min-w-0 items-center gap-2"><Key k={k.key} /><span className="truncate font-medium text-ink-900">{k.title}</span></span>
+                    <span className="mt-1 block text-xs text-ink-500">Waiting for {k.waitingOn.map((w) => `${w.assignee?.name?.split(' ')[0] ?? 'someone'}'s ${w.key}`).join(', ')}</span>
+                  </Link>
+                ))}
+              </CardBody>
+            </Card>
+          )}
 
           {(d.review.length > 0 || d.blocked.length > 0) && (
             <Card>

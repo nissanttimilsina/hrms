@@ -48,7 +48,7 @@ describe('Check-out reminder email at the end of the shift', () => {
     await new Promise((r) => setTimeout(r, 200)); // emails are queued after commit
     const mails = (await emails('notification.generic')).filter((m) => m.data.title.startsWith('Time to check out'));
     assert.deepEqual(mails.map((m) => m.to), ['still@remindco.test']);
-    assert.equal(mails[0].data.url, 'https://remindco.hrms.test/me/attendance');
+    assert.equal(mails[0].data.url, 'https://remindco.hrms.test/me/attendance?wrap=1');
     assert.equal(mails[0].data.cta, 'Check out now');
     const still = as('remindco', (await login('remindco', 'still@remindco.test')).token);
     const notes = (await still.get('/notifications')).body.data.items;

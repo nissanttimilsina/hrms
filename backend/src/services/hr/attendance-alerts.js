@@ -12,6 +12,7 @@ import { getPolicy, loadCalendar } from './attendance.js';
 import { notifyUsers, usersWithPermission, userIdForEmployee } from './notify.js';
 import { localDate, addDays, toBS, bsMonthRange, localMinutes, timeToMinutes } from './calendar.js';
 import { logger } from '../../utils/logger.js';
+import { wrapUpDraft } from '../task-extras.js';
 
 async function once(t, userIds, n) {
   const ids = [...new Set(userIds.filter(Boolean))];
@@ -109,10 +110,19 @@ export async function tenantClockOutReminders(tenantId, now = new Date(), tz = '
       if (end <= start) continue; // night shift
       const due = end + (policy.clockOutReminderMinutes ?? 0);
       if (nowMin < due || nowMin > due + 180) continue;
+      let today = '';
+      try {
+        const d = await wrapUpDraft(t, e.id, { tz, now });
+        const done = d.items.filter((i) => i.completed); const moving = d.items.filter((i) => !i.completed);
+        if (d.items.length) {
+          today = ['', 'Today you:', ...done.map((i) => `- finished ${i.key} ${i.title}`), ...moving.map((i) => `- worked on ${i.key} ${i.title} (${i.progress}%)`),
+            '', 'When you check out, this is filled in as your daily report. Check it, add anything missing and submit.'].join('\n');
+        }
+      } catch { /* the reminder still goes out without the summary */ }
       sent += await once(t, [await userIdForEmployee(t, e.id)], {
         type: 'attendance.clock_out_reminder', title: `Time to check out (${sch.end}, ${date})`,
-        body: `Your working day ended at ${sch.end}. Please check out in Lishnu HRMS so today's hours are recorded. If you are working late, you can ignore this and check out when you finish.`,
-        link: '/me/attendance', email: true, cta: 'Check out now',
+        body: `Your working day ended at ${sch.end}. Please check out in Lishnu HRMS so today's hours are recorded. If you are working late, you can ignore this and check out when you finish.${today}`,
+        link: '/me/attendance?wrap=1', email: true, cta: 'Check out now',
       });
     }
     return { sent };

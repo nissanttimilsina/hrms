@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
+import { WrapUpDialog } from './WrapUp.jsx';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Card, CardBody, CardHeader, DataTable, Skeleton, Stat, Badge, Field, Input, Select, Checkbox, EmptyState, useToast, toBS, bsMonthRange, BS_MONTHS } from '@hrms/shared-ui';
 import { api, useAuth, useAction, FormDialog, PageHeader, StatusBadge, dt, fullName, hours, timeOf, todayKtm, addDays } from '../lib.jsx';
@@ -47,6 +48,13 @@ export function ClockWidget({ compact }) {
   const toast = useToast();
   const { data, isPending } = useQuery({ queryKey: ['today'], queryFn: () => api.get('/attendance/me/today'), refetchInterval: 60_000 });
   const [busy, setBusy] = useState(false);
+  const a = useAuth();
+  const [sp, setSp] = useSearchParams();
+  const wrapOn = a.feature('tasks') && a.can('work_reports:create') && !!a.employeeId;
+  const [wrap, setWrap] = useState(false);
+  // The check-out reminder email links here with ?wrap=1.
+  useEffect(() => { if (sp.get('wrap') === '1' && wrapOn && data?.record && !data.record.clockOut) setWrap(true); }, [sp, wrapOn, data]);
+  const closeWrap = () => { setWrap(false); if (sp.get('wrap')) setSp((p) => { p.delete('wrap'); return p; }, { replace: true }); };
   const punch = async (kind) => {
     setBusy(true);
     try {
@@ -54,6 +62,8 @@ export function ClockWidget({ compact }) {
       await api.post(`/attendance/${kind}`, pos);
       toast.success(kind === 'clock-in' ? 'Clocked in' : 'Clocked out', new Date().toLocaleTimeString());
       qc.invalidateQueries({ queryKey: ['today'] }); qc.invalidateQueries({ queryKey: ['my-att'] }); qc.invalidateQueries({ queryKey: ['dashboard'] });
+      qc.invalidateQueries({ queryKey: ['day-plan'] }); qc.invalidateQueries({ queryKey: ['my-report'] });
+      if (kind === 'clock-out') closeWrap();
     } catch (e) { toast.error('Could not record attendance', e.message); } finally { setBusy(false); }
   };
   if (isPending) return <Skeleton className="h-24" />;
@@ -68,8 +78,9 @@ export function ClockWidget({ compact }) {
           {data.requireLocation && <p className="mt-1 text-xs text-ink-400">Your location is checked when you clock in.</p>}
         </div>
         {!r && <Button size="lg" loading={busy} onClick={() => punch('clock-in')}>Clock in</Button>}
-        {r && !r.clockOut && <Button size="lg" variant="secondary" loading={busy} onClick={() => punch('clock-out')}>Clock out</Button>}
+        {r && !r.clockOut && <Button size="lg" variant="secondary" loading={busy} onClick={() => (wrapOn ? setWrap(true) : punch('clock-out'))}>Clock out</Button>}
       </CardBody>
+      {wrapOn && <WrapUpDialog open={wrap} onClose={closeWrap} onCheckOut={() => punch('clock-out')} busy={busy} />}
     </Card>
   );
 }

@@ -12,6 +12,7 @@ import { app, systemDb, withTenant } from '../../database/index.js';
 import { asApp, asInstallation } from './client.js';
 import { nextTaskNumber, nextTaskSeq, refsIn, findTaskByRef, label } from '../work.service.js';
 import { notifyUsers } from '../hr/notify.js';
+import { notifyUnblocked } from '../task-extras.js';
 import { logger } from '../../utils/logger.js';
 
 const projectOf = (t, task) => (task.projectId ? app.Project.findByPk(task.projectId, { attributes: ['id', 'code'], transaction: t }) : null);
@@ -76,6 +77,7 @@ async function setStatus(t, task, to, why) {
   const from = { status: task.status, progress: task.progress };
   await task.update({ status: to, ...(to === 'DONE' ? { progress: 100, completedAt: task.completedAt ?? new Date() } : { completedAt: null }) }, { transaction: t });
   await activity(t, task, 'STATUS', `By GitHub: ${why}`, from, { status: to, progress: task.progress });
+  if (to === 'DONE') await notifyUnblocked(t, task);
   if (to === 'DONE') await notifyUsers(t, [task.createdBy], { type: 'task.completed', title: `Completed by GitHub: ${label(task, await projectOf(t, task))} ${task.title}`.slice(0, 200), body: why, link: `/tasks/${task.id}` });
 }
 

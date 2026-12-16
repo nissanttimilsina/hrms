@@ -305,11 +305,14 @@ export function defineModels(sequelize) {
   const Task = sequelize.define('Task', {
     id, tenantId, number: I, seq: I, projectId: U, title: S, description: T, assigneeId: U, createdBy: U, priority: S, status: S,
     progress: I, requiresReview: B, startOn: DataTypes.DATEONLY, dueOn: DataTypes.DATEONLY, estimateHours: DataTypes.DECIMAL(6, 2),
-    loggedHours: DataTypes.DECIMAL(8, 2), tags: DataTypes.ARRAY(DataTypes.TEXT), blockedReason: T, completedAt: D, deletedAt: D,
+    loggedHours: DataTypes.DECIMAL(8, 2), trackedMinutes: I, tags: DataTypes.ARRAY(DataTypes.TEXT), blockedReason: T, completedAt: D, deletedAt: D,
   }, opts('tasks'));
   const TaskActivity = sequelize.define('TaskActivity', {
     id, tenantId, taskId: U, authorId: U, kind: S, body: T, fromValue: J, toValue: J,
   }, createdOnly('task_activity'));
+  const TaskDependency = sequelize.define('TaskDependency', { id, tenantId, taskId: U, dependsOnId: U, createdBy: U }, createdOnly('task_dependencies'));
+  const TaskChecklistItem = sequelize.define('TaskChecklistItem', { id, tenantId, taskId: U, title: S, done: B, doneAt: D, doneBy: U, sort: I }, opts('task_checklist_items'));
+  const TaskTimeEntry = sequelize.define('TaskTimeEntry', { id, tenantId, taskId: U, employeeId: U, startedAt: D, endedAt: D, minutes: I }, opts('task_time_entries'));
   const BIG = DataTypes.BIGINT;
   const GithubInstallation = sequelize.define('GithubInstallation', {
     id, tenantId, installationId: BIG, accountLogin: S, accountType: S, suspendedAt: D, lastSyncedAt: D, createdBy: U,
@@ -491,7 +494,7 @@ export function defineModels(sequelize) {
 
   return {
     GithubInstallation, GithubRepo, GithubItem, GithubEvent, GithubIdentity,
-    Project, Task, TaskActivity, WorkReport, WorkReportItem, ExpenseClaim, LetterRequest,
+    Project, Task, TaskActivity, TaskDependency, TaskChecklistItem, TaskTimeEntry, WorkReport, WorkReportItem, ExpenseClaim, LetterRequest,
     Asset, AssetEvent, ChecklistTemplate, Journey, JourneyTask, JobOpening, Candidate, CandidateEvent, Interview, InterviewFeedback,
     HrTicket, HrTicketMessage, TrainingCourse, TrainingSession, TrainingEnrollment, AppraisalCycle, Goal, Appraisal, AppraisalFeedback,
     Survey, SurveyParticipant, SurveyResponse, Kudos, HeadcountPlan, HeadcountPlanLine, WorkflowDefinition, WorkflowRequest, WorkflowRequestStep,

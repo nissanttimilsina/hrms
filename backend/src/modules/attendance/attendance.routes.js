@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { stopTimer } from '../../services/task-extras.js';
 import { z } from 'zod';
 import { Op } from 'sequelize';
 import { app } from '../../database/index.js';
@@ -84,6 +85,7 @@ attendanceRouter.post('/clock-out', requirePermission('attendance:create'), vali
     if (!r) throw Conflict('You have not clocked in yet', 'NOT_CLOCKED_IN');
     const emp = await app.Employee.findByPk(employeeId, { transaction: t });
     r.clockOut = now; r.outMeta = meta;
+    await stopTimer(t, employeeId, now);
     await recompute(t, r, emp, tz);
     return r.save({ transaction: t });
   });
