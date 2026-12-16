@@ -41,7 +41,7 @@ function Shell() {
   return (
     <AppShell
       brand={<span className="text-sm font-semibold">Lishnu HRMS · Admin</span>}
-      nav={[{ items }]} activeKey={active} onNavigate={nav}
+      nav={[{ items }]} activeKey={active} scrollKey={loc.pathname} onNavigate={nav}
       topbar={<div className="flex flex-1 items-center justify-end gap-3 text-sm"><span className="text-ink-500">{me.user.fullName} · {me.roles.join(', ')}</span><Button size="sm" variant="ghost" onClick={logout}>Sign out</Button></div>}
     >
       <div className="mx-auto max-w-7xl">

@@ -161,7 +161,7 @@ function Shell() {
     <BrandProvider primary={me.tenant.brandColor}>
       <AppShell
         brand={<span className="truncate text-sm font-semibold">{me.tenant.name}</span>}
-        nav={navItems} activeKey={active} onNavigate={nav}
+        nav={navItems} activeKey={active} scrollKey={loc.pathname} onNavigate={nav}
         banner={<SubscriptionBanner state={sub.access.state} reason={sub.access.reason} graceEndsAt={sub.access.graceEndsAt ?? sub.graceEndsAt} canManageBilling={a.can('subscription:manage')} onRenew={() => nav('/billing')} />}
         topbar={(
           <div className="flex flex-1 items-center justify-end gap-2">

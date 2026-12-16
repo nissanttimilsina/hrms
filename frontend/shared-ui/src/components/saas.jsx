@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { cn } from '../cn.js';
 import { Button } from './primitives.jsx';
 import { Dialog } from './overlays.jsx';
@@ -66,8 +66,10 @@ export function SubscriptionBanner({ state, reason, graceEndsAt, onRenew, canMan
 }
 
 /** Application shell: left sidebar + top bar. Collapses to a drawer on mobile. */
-export function AppShell({ brand, nav, activeKey, onNavigate, topbar, banner, children }) {
+export function AppShell({ brand, nav, activeKey, scrollKey, onNavigate, topbar, banner, children }) {
   const [open, setOpen] = useState(false);
+  // A new page starts at the top, not where the previous one was scrolled to.
+  useEffect(() => { window.scrollTo({ top: 0 }); }, [scrollKey ?? activeKey]);
   const navEl = (
     <nav aria-label="Main" className="flex flex-col gap-0.5 p-3">
       {nav.map((section) => (
@@ -97,14 +99,15 @@ export function AppShell({ brand, nav, activeKey, onNavigate, topbar, banner, ch
   );
   return (
     <div className="flex min-h-dvh bg-canvas">
-      <aside className="hidden w-60 shrink-0 border-r border-line bg-surface lg:block">
-        <div className="flex h-14 items-center border-b border-line px-4">{brand}</div>
-        {navEl}
+      {/* The sidebar stays in place and scrolls on its own, so a long menu never moves the page. */}
+      <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col border-r border-line bg-surface lg:flex">
+        <div className="flex h-14 shrink-0 items-center border-b border-line px-4">{brand}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{navEl}</div>
       </aside>
       {open && (
         <div className="fixed inset-0 z-40 lg:hidden">
           <div className="absolute inset-0 bg-ink-900/40" onClick={() => setOpen(false)} aria-hidden="true" />
-          <aside className="relative h-full w-64 bg-surface shadow-pop">{navEl}</aside>
+          <aside className="relative h-full w-64 overflow-y-auto overscroll-contain bg-surface shadow-pop">{navEl}</aside>
         </div>
       )}
       <div className="flex min-w-0 flex-1 flex-col">
