@@ -94,6 +94,15 @@ function PeopleTable({ rows, loading }) {
 }
 const PEOPLE_NOTE = 'Shows what was shipped and reviewed, as context for conversations. Numbers like these say little about quality or effort, so they are not a performance score.';
 
+/** Shows that the page refreshes itself, and when it last did. */
+function LiveDot({ at }) {
+  const [, tick] = useState(0);
+  useEffect(() => { const i = setInterval(() => tick((n) => n + 1), 15_000); return () => clearInterval(i); }, []);
+  if (!at) return null;
+  const s = Math.round((Date.now() - at) / 1000);
+  return <span className="flex items-center gap-1.5 text-xs text-ink-500" title="Updates automatically"><span className="size-2 animate-pulse rounded-full bg-success-600" />Live · updated {s < 20 ? 'just now' : s < 90 ? `${s} s ago` : `${Math.round(s / 60)} min ago`}</span>;
+}
+
 function DaysPicker({ value, onChange }) {
   return <Select aria-label="Period" className="w-40" value={String(value)} onChange={(e) => onChange(Number(e.target.value))} options={[{ value: '7', label: 'Last 7 days' }, { value: '30', label: 'Last 30 days' }, { value: '90', label: 'Last 90 days' }]} />;
 }
@@ -208,7 +217,7 @@ export function Integrations() {
 export function ProjectGithub() {
   const { id } = useParams();
   const [days, setDays] = useState(7);
-  const { data, isPending, error } = useQuery({ queryKey: ['github-project', id, days], queryFn: () => api.get(`/integrations/github/projects/${id}?days=${days}`) });
+  const { data, isPending, error, dataUpdatedAt } = useQuery({ queryKey: ['github-project', id, days], queryFn: () => api.get(`/integrations/github/projects/${id}?days=${days}`), refetchInterval: 30_000 });
   if (isPending) return <Skeleton className="h-96" />;
   if (error) return <EmptyState title="Not available" description={error.message} />;
   const itemRow = (i) => {
@@ -230,7 +239,7 @@ export function ProjectGithub() {
     <>
       <Link to="/projects" className="mb-3 inline-flex items-center gap-1.5 text-sm text-ink-500 hover:text-ink-900"><ArrowLeft className="size-4" />Projects</Link>
       <PageHeader title={<span className="flex items-center gap-2"><span className="size-3 rounded-full" style={{ background: data.project.color }} />{data.project.name} on GitHub</span>}
-        description={data.repos.length ? data.repos.map((r) => r.fullName).join(', ') : 'No repository linked yet'} actions={<DaysPicker value={days} onChange={setDays} />} />
+        description={data.repos.length ? data.repos.map((r) => r.fullName).join(', ') : 'No repository linked yet'} actions={<div className="flex items-center gap-3"><LiveDot at={dataUpdatedAt} /><DaysPicker value={days} onChange={setDays} /></div>} />
       {!data.repos.length ? (
         <Card><EmptyState icon={<GitPullRequest className="size-5" />} title="No repository linked to this project" description="An administrator can link repositories in Integrations." /></Card>
       ) : (
@@ -254,10 +263,10 @@ export function ProjectGithub() {
 // ------------------------------------------------------------------ team-wide engineering activity (managers)
 export function EngineeringActivity() {
   const [days, setDays] = useState(7);
-  const { data, isPending } = useQuery({ queryKey: ['github-activity', days], queryFn: () => api.get(`/integrations/github/activity?days=${days}`) });
+  const { data, isPending, dataUpdatedAt } = useQuery({ queryKey: ['github-activity', days], queryFn: () => api.get(`/integrations/github/activity?days=${days}`), refetchInterval: 60_000 });
   return (
     <>
-      <PageHeader title="Engineering activity" description="Across all connected repositories." actions={<DaysPicker value={days} onChange={setDays} />} />
+      <PageHeader title="Engineering activity" description="Across all connected repositories." actions={<div className="flex items-center gap-3"><LiveDot at={dataUpdatedAt} /><DaysPicker value={days} onChange={setDays} /></div>} />
       {isPending ? <Skeleton className="h-96" /> : (
         <div className="space-y-5">
           <Totals totals={data.totals} days={data.days} />
@@ -280,10 +289,19 @@ export function TaskGithub({ task, canUpdate, onChange }) {
   const link = useAction((u) => api.post(`/tasks/${task.id}/github`, { url: u }), { success: 'Linked', onDone: () => { setUrl(''); onChange(); } });
   const unlink = useAction((itemId) => api.del(`/tasks/${task.id}/github/${itemId}`), { success: 'Unlinked', onDone: onChange });
   const items = task.github ?? [];
+  const toast = useToast();
+  const branch = `feature/${task.key}-${String(task.title).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)}`.replace(/-$/, '');
+  const copy = async () => { try { await navigator.clipboard.writeText(branch); toast.success('Branch name copied'); } catch { toast.error('Could not copy. Select the name and copy it.'); } };
   if (!items.length && !canUpdate) return null;
   return (
     <Card>
-      <CardHeader title="GitHub" description={items.length ? undefined : `Mention ${task.key} in a pull request title or branch name to link it, or paste its address.`} />
+      <CardHeader title="GitHub" description={items.length ? undefined : 'Start work on a branch with this name and the pull request links itself. The task then moves to In review when it is opened and to Done when it is merged.'} />
+      {canUpdate && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-line px-5 py-3">
+          <code className="min-w-0 flex-1 truncate rounded-md bg-subtle px-2.5 py-1.5 text-xs text-ink-900" title={branch}>{branch}</code>
+          <Button size="sm" variant="secondary" onClick={copy}>Copy branch name</Button>
+        </div>
+      )}
       {items.length > 0 && (
         <ul className="divide-y divide-line">
           {items.map((i) => {

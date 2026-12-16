@@ -69,7 +69,7 @@ function useAssignees(enabled) {
   return useQuery({ queryKey: ['assignees'], queryFn: () => api.get('/tasks/assignees'), enabled, staleTime: 60_000 });
 }
 function useProjects() {
-  return useQuery({ queryKey: ['projects'], queryFn: () => api.get('/projects'), staleTime: 60_000 });
+  return useQuery({ queryKey: ['projects'], queryFn: () => api.get('/projects'), staleTime: 20_000, refetchInterval: 60_000 });
 }
 
 /** Create / edit task dialog. */
@@ -122,7 +122,7 @@ export function Tasks({ mineOnly }) {
   const [mode, setMode] = useState(() => { try { return localStorage.getItem('tasks.mode') ?? 'list'; } catch { return 'list'; } });
   const [creating, setCreating] = useState(sp.get('new') === '1');
   // The board shows every status, so it loads all tasks (not just open ones) in one page.
-  const list = useList('/tasks', { view, sort: 'dueOn', order: 'asc', ...(mode === 'board' ? { status: undefined, pageSize: 200 } : { status: 'open', pageSize: 50 }), ...(sp.get('projectId') && { projectId: sp.get('projectId') }) });
+  const list = useList('/tasks', { view, sort: 'dueOn', order: 'asc', ...(mode === 'board' ? { status: undefined, pageSize: 200 } : { status: 'open', pageSize: 50 }), ...(sp.get('projectId') && { projectId: sp.get('projectId') }) }, { refetchInterval: 30_000 }); // status moves from GitHub appear without reloading
   useEffect(() => { list.set({ view }); }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
   const { data: sum } = useQuery({ queryKey: ['tasks-summary', view], queryFn: () => api.get(`/tasks/summary?view=${view === 'created' ? 'all' : view}`) });
   const { data: projects = [] } = useProjects();
@@ -269,7 +269,7 @@ export function TaskDetail() {
   const nav = useNavigate();
   const qc = useQueryClient();
   const toast = useToast();
-  const { data: t, isPending, error } = useQuery({ queryKey: ['task', id], queryFn: () => api.get(`/tasks/${id}`) });
+  const { data: t, isPending, error } = useQuery({ queryKey: ['task', id], queryFn: () => api.get(`/tasks/${id}`), refetchInterval: 30_000 }); // picks up GitHub changes on its own
   const [editing, setEditing] = useState(false);
   const [del, setDel] = useState(false);
   const [comment, setComment] = useState('');
@@ -823,6 +823,83 @@ export function ScoreRing({ score, size = 120 }) {
 }
 
 // =========================================================================== projects
+const SEGMENTS = [['DONE', 'Done', 'bg-success-600'], ['IN_REVIEW', 'In review', 'bg-info-600'], ['IN_PROGRESS', 'In progress', 'bg-brand-600'], ['BLOCKED', 'Blocked', 'bg-danger-600'], ['TODO', 'To do', 'bg-ink-400/30']];
+const ago = (iso) => { const m = Math.round((Date.now() - new Date(iso)) / 60_000); return m < 60 ? `${Math.max(m, 1)} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
+const initialsOf = (n) => n.split(' ').filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+
+function ProjectCard({ p, a, nav, status, onEdit }) {
+  const by = p.tasks.byStatus ?? { DONE: p.tasks.done, TODO: p.tasks.open };
+  const active = SEGMENTS.reduce((s, [k]) => s + (by[k] ?? 0), 0);
+  const daysLeft = p.endsOn ? Math.round((Date.parse(`${p.endsOn}T00:00:00Z`) - Date.parse(`${todayKtm()}T00:00:00Z`)) / 86_400_000) : null;
+  const gh = p.github;
+  const liveGh = gh?.lastActivityAt && Date.now() - new Date(gh.lastActivityAt) < 24 * 3600_000;
+  return (
+    <Card className="group flex flex-col overflow-hidden transition-shadow hover:shadow-pop">
+      <div className="h-1.5" style={{ background: p.color }} aria-hidden="true" />
+      <div className="flex flex-1 flex-col p-5">
+        <div className="flex items-start gap-3">
+          <div className="min-w-0 flex-1">
+            <button type="button" onClick={() => nav(`/tasks?view=all&projectId=${p.id}`)} className="text-left font-semibold leading-snug text-ink-900 hover:text-brand-700">{p.name}</button>
+            <p className="mt-0.5 text-xs text-ink-500">{[p.code, p.lead?.name && `Lead: ${p.lead.name}`].filter(Boolean).join(' · ')}</p>
+          </div>
+          <Badge tone={status[1]}>{status[0]}</Badge>
+        </div>
+        {p.description && <p className="mt-3 line-clamp-2 text-sm text-ink-700">{p.description}</p>}
+
+        <div className="mt-4">
+          <div className="flex items-baseline justify-between">
+            <p className="text-2xl font-semibold tabular-nums text-ink-900">{p.tasks.percent}%<span className="ml-1.5 text-xs font-normal text-ink-500">done</span></p>
+            <p className="text-xs text-ink-500">{p.tasks.done} of {p.tasks.done + p.tasks.open} tasks</p>
+          </div>
+          <div className="mt-2 flex h-2.5 overflow-hidden rounded-full bg-subtle" role="img" aria-label={SEGMENTS.map(([k, l]) => `${l} ${by[k] ?? 0}`).join(', ')}>
+            {active > 0 && SEGMENTS.map(([k, , c]) => (by[k] ? <div key={k} className={c} style={{ width: `${(by[k] / active) * 100}%` }} /> : null))}
+          </div>
+          <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-ink-500">
+            {SEGMENTS.map(([k, l, c]) => (by[k] ? <span key={k} className="flex items-center gap-1.5"><span className={cn('size-2 rounded-full', c)} />{l} {by[k]}</span> : null))}
+          </div>
+        </div>
+
+        <div className="mt-4 grid grid-cols-3 gap-2 rounded-lg bg-subtle p-3 text-center [&>*]:min-w-0">
+          <div><p className="text-lg font-semibold tabular-nums text-ink-900">{p.tasks.doneThisWeek ?? 0}</p><p className="text-[11px] text-ink-500">done this week</p></div>
+          <div><p className={cn('text-lg font-semibold tabular-nums', p.tasks.overdue ? 'text-danger-600' : 'text-ink-900')}>{p.tasks.overdue ?? 0}</p><p className="text-[11px] text-ink-500">overdue</p></div>
+          <div>
+            <p className={cn('text-lg font-semibold tabular-nums', daysLeft != null && daysLeft < 0 ? 'text-danger-600' : daysLeft != null && daysLeft <= 3 ? 'text-warning-700' : 'text-ink-900')}>{daysLeft == null ? '—' : Math.abs(daysLeft)}</p>
+            <p className="text-[11px] text-ink-500">{daysLeft == null ? 'no target' : daysLeft < 0 ? 'days late' : daysLeft === 0 ? 'due today' : 'days left'}</p>
+          </div>
+        </div>
+        {p.endsOn && <p className="mt-2 text-xs text-ink-500">Target {dt(p.endsOn)}</p>}
+
+        {p.team?.length > 0 && (
+          <div className="mt-4 flex items-center gap-2">
+            <div className="flex -space-x-2">
+              {p.team.slice(0, 5).map((m) => <span key={m.id} title={`${m.name}: ${m.tasks} task${m.tasks === 1 ? '' : 's'}`} className="grid size-7 place-items-center rounded-full border-2 border-surface bg-brand-100 text-[10px] font-semibold text-brand-700">{initialsOf(m.name)}</span>)}
+            </div>
+            <span className="truncate text-xs text-ink-500">{p.team.slice(0, 3).map((m) => m.name.split(' ')[0]).join(', ')}{p.team.length > 3 ? ` +${p.team.length - 3}` : ''}</span>
+          </div>
+        )}
+
+        {a.feature('api_integrations') && (
+          <button type="button" onClick={() => nav(`/projects/${p.id}/github`)} className="mt-4 flex items-center gap-3 rounded-lg border border-line px-3 py-2.5 text-left text-sm hover:border-brand-500">
+            <GitPullRequest className="size-4 shrink-0 text-ink-500" aria-hidden="true" />
+            {gh ? (
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-medium text-ink-900">{gh.repos.map((r) => r.fullName.split('/')[1]).join(', ')}</span>
+                <span className="block text-xs text-ink-500">{gh.openPrs} open PR{gh.openPrs === 1 ? '' : 's'} · {gh.mergedThisWeek} merged this week{gh.lastActivityAt ? ` · active ${ago(gh.lastActivityAt)}` : ''}</span>
+              </span>
+            ) : <span className="flex-1 text-xs text-ink-500">No GitHub repository linked{a.can('settings:configure') ? ' · link one in Integrations' : ''}</span>}
+            {liveGh && <span className="flex items-center gap-1 text-[11px] font-medium text-success-700"><span className="size-1.5 animate-pulse rounded-full bg-success-600" />Live</span>}
+          </button>
+        )}
+
+        <div className="mt-auto flex gap-2 pt-4">
+          <Button size="sm" variant="secondary" className="flex-1" onClick={() => nav(`/tasks?view=all&projectId=${p.id}`)}>View tasks ({p.tasks.open} open)</Button>
+          {a.can('projects:edit') && <Button size="sm" variant="ghost" onClick={onEdit}>Edit</Button>}
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 export function Projects() {
   const a = useAuth();
   const nav = useNavigate();
@@ -837,24 +914,8 @@ export function Projects() {
       {isPending ? <Skeleton className="h-48" /> : !data.length ? (
         <Card><EmptyState icon={<FolderKanban className="size-5" />} title="No projects yet" description="Projects are optional. Use them to group tasks for a client, a launch or a department goal." action={a.can('projects:create') && <Button size="sm" onClick={() => setDlg({})}>New project</Button>} /></Card>
       ) : (
-        <div className="grid grid-cols-1 [&>*]:min-w-0 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {data.map((p) => (
-            <Card key={p.id} className="flex flex-col p-5">
-              <div className="flex items-start gap-3">
-                <span className="mt-1 size-3 shrink-0 rounded-full" style={{ background: p.color }} />
-                <div className="min-w-0 flex-1"><p className="font-semibold text-ink-900">{p.name}</p><p className="text-xs text-ink-500">{[p.code, p.lead?.name && `Lead: ${p.lead.name}`].filter(Boolean).join(' · ')}</p></div>
-                <Badge tone={STATUS_P[p.status][1]}>{STATUS_P[p.status][0]}</Badge>
-              </div>
-              {p.description && <p className="mt-3 line-clamp-2 text-sm text-ink-700">{p.description}</p>}
-              <div className="mt-4"><div className="flex justify-between text-xs text-ink-500"><span>{p.tasks.done} of {p.tasks.total - (p.tasks.total - p.tasks.done - p.tasks.open)} tasks done</span><span className="tabular-nums">{p.tasks.percent}%</span></div><ProgressBar value={p.tasks.percent} className="mt-1.5 h-2" /></div>
-              {p.endsOn && <p className="mt-2 text-xs text-ink-500">Target {dt(p.endsOn)}</p>}
-              <div className="mt-auto flex gap-2 pt-4">
-                <Button size="sm" variant="secondary" className="flex-1" onClick={() => nav(`/tasks?view=all&projectId=${p.id}`)}>View tasks ({p.tasks.open} open)</Button>
-                {a.feature('api_integrations') && <Button size="sm" variant="ghost" onClick={() => nav(`/projects/${p.id}/github`)} aria-label={`${p.name} on GitHub`}><GitPullRequest className="size-4" />GitHub</Button>}
-                {a.can('projects:edit') && <Button size="sm" variant="ghost" onClick={() => setDlg(p)}>Edit</Button>}
-              </div>
-            </Card>
-          ))}
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3 [&>*]:min-w-0">
+          {data.map((p) => <ProjectCard key={p.id} p={p} a={a} nav={nav} status={STATUS_P[p.status]} onEdit={() => setDlg(p)} />)}
         </div>
       )}
       <FormDialog open={!!dlg} onClose={() => setDlg(null)} title={dlg?.id ? 'Edit project' : 'New project'} initial={dlg?.id ? { ...dlg, leadEmployeeId: dlg.leadEmployeeId ?? '' } : { color: '#2453d6', status: 'ACTIVE' }}

@@ -11,9 +11,9 @@ import { formatBsAd, formatBS } from './format.js';
  */
 export function createKit(api) {
 /** Paginated, filterable list bound to an admin endpoint. */
-function useList(path, initial = {}) {
+function useList(path, initial = {}, { refetchInterval } = {}) {
   const [params, setParams] = useState({ page: 1, pageSize: 25, ...initial });
-  const q = useQuery({ queryKey: [path, params], queryFn: () => api.list(`${path}${qs(params)}`), placeholderData: (prev) => prev });
+  const q = useQuery({ queryKey: [path, params], queryFn: () => api.list(`${path}${qs(params)}`), placeholderData: (prev) => prev, refetchInterval });
   return {
     rows: q.data?.data ?? [], meta: q.data?.meta, loading: q.isPending, error: q.error, params,
     set: (patch) => setParams((p) => ({ ...p, page: 1, ...patch })), page: (page) => setParams((p) => ({ ...p, page })), refetch: q.refetch,

@@ -333,13 +333,40 @@ projectsRouter.get('/', requirePermission('projects:view'), validate({ query: z.
   const out = await req.tx(async (t) => {
     const where = { deletedAt: null, ...(req.query.status && { status: req.query.status.split(',') }) };
     const rows = await app.Project.findAll({ where, include: [{ model: app.Employee, as: 'lead', attributes: ['id', 'firstName', 'lastName'] }], order: [['status', 'ASC'], ['name', 'ASC']], transaction: t });
-    const counts = await app.Task.findAll({ where: { deletedAt: null, projectId: { [Op.ne]: null } }, attributes: ['projectId', 'status', [app.Task.sequelize.fn('count', '*'), 'n']], group: ['projectId', 'status'], raw: true, transaction: t });
+    const ids = rows.map((p) => p.id);
+    const fn = app.Task.sequelize.fn; const col = app.Task.sequelize.col;
+    const counts = await app.Task.findAll({ where: { deletedAt: null, projectId: ids.length ? ids : null }, attributes: ['projectId', 'status', [fn('count', '*'), 'n']], group: ['projectId', 'status'], raw: true, transaction: t });
+    const today = localDate(new Date(), req.auth.ctx.tenant.timezone);
+    const weekAgo = new Date(Date.now() - 7 * 86_400_000);
+    const overdue = await app.Task.findAll({ where: { deletedAt: null, projectId: ids.length ? ids : null, status: { [Op.notIn]: ['DONE', 'CANCELLED'] }, dueOn: { [Op.lt]: today } }, attributes: ['projectId', [fn('count', '*'), 'n']], group: ['projectId'], raw: true, transaction: t });
+    const doneWeek = await app.Task.findAll({ where: { deletedAt: null, projectId: ids.length ? ids : null, status: 'DONE', completedAt: { [Op.gte]: weekAgo } }, attributes: ['projectId', [fn('count', '*'), 'n']], group: ['projectId'], raw: true, transaction: t });
+    const team = await app.Task.findAll({ where: { deletedAt: null, projectId: ids.length ? ids : null, status: { [Op.ne]: 'CANCELLED' } }, attributes: ['projectId', 'assigneeId', [fn('count', '*'), 'n']], group: ['projectId', 'assigneeId'], raw: true, transaction: t });
+    const people = new Map((await app.Employee.findAll({ where: { id: [...new Set(team.map((x) => x.assigneeId))] }, attributes: ['id', 'firstName', 'lastName'], transaction: t })).map((e) => [e.id, name(e)]));
+    // GitHub, per project: linked repositories, open PRs, merged this week, last activity.
+    const repos = await app.GithubRepo.findAll({ where: { projectId: ids.length ? ids : null }, attributes: ['projectId', 'repoId', 'fullName', 'htmlUrl'], raw: true, transaction: t });
+    const repoIds = repos.map((r) => r.repoId);
+    const openPrs = repoIds.length ? await app.GithubItem.findAll({ where: { repoId: repoIds, kind: 'PR', state: 'OPEN' }, attributes: ['repoId', [fn('count', '*'), 'n']], group: ['repoId'], raw: true, transaction: t }) : [];
+    const merged = repoIds.length ? await app.GithubItem.findAll({ where: { repoId: repoIds, kind: 'PR', mergedAt: { [Op.gte]: weekAgo } }, attributes: ['repoId', [fn('count', '*'), 'n']], group: ['repoId'], raw: true, transaction: t }) : [];
+    const last = repoIds.length ? await app.GithubEvent.findAll({ where: { repoId: repoIds }, attributes: ['repoId', [fn('max', col('occurred_at')), 'at']], group: ['repoId'], raw: true, transaction: t }) : [];
+    const sumFor = (list, keys, key = 'repoId') => list.filter((x) => keys.includes(x[key])).reduce((s, x) => s + Number(x.n), 0);
     return rows.map((p) => {
       const c = counts.filter((x) => x.projectId === p.id);
+      const by = (st) => c.filter((x) => x.status === st).reduce((s, x) => s + Number(x.n), 0);
       const total = c.reduce((s, x) => s + Number(x.n), 0);
-      const done = c.filter((x) => x.status === 'DONE').reduce((s, x) => s + Number(x.n), 0);
-      const cancelled = c.filter((x) => x.status === 'CANCELLED').reduce((s, x) => s + Number(x.n), 0);
-      return { ...p.toJSON(), lead: p.lead ? { id: p.lead.id, name: name(p.lead) } : null, tasks: { total, done, open: total - done - cancelled, percent: total - cancelled > 0 ? Math.round((done / (total - cancelled)) * 100) : 0 } };
+      const done = by('DONE'); const cancelled = by('CANCELLED');
+      const mine = repos.filter((r) => r.projectId === p.id); const mineIds = mine.map((r) => r.repoId);
+      const lastAt = last.filter((x) => mineIds.includes(x.repoId)).map((x) => new Date(x.at)).sort((a, b) => b - a)[0] ?? null;
+      const members = team.filter((x) => x.projectId === p.id).sort((a, b) => Number(b.n) - Number(a.n)).map((x) => ({ id: x.assigneeId, name: people.get(x.assigneeId) ?? '?', tasks: Number(x.n) }));
+      return {
+        ...p.toJSON(), lead: p.lead ? { id: p.lead.id, name: name(p.lead) } : null,
+        tasks: {
+          total, done, open: total - done - cancelled, percent: total - cancelled > 0 ? Math.round((done / (total - cancelled)) * 100) : 0,
+          byStatus: { TODO: by('TODO'), IN_PROGRESS: by('IN_PROGRESS'), IN_REVIEW: by('IN_REVIEW'), BLOCKED: by('BLOCKED'), DONE: done },
+          overdue: sumFor(overdue, [p.id], 'projectId'), doneThisWeek: sumFor(doneWeek, [p.id], 'projectId'),
+        },
+        team: members.slice(0, 8),
+        github: mine.length ? { repos: mine.map((r) => ({ fullName: r.fullName, url: r.htmlUrl })), openPrs: sumFor(openPrs, mineIds), mergedThisWeek: sumFor(merged, mineIds), lastActivityAt: lastAt } : null,
+      };
     });
   });
   return ok(res, out);

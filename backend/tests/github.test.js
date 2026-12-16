@@ -165,6 +165,19 @@ describe('GitHub integration', () => {
     assert.equal((await sita.get('/integrations/github')).status, 403, 'and cannot change the set-up');
   });
 
+  it('the projects list shows status breakdown, team and GitHub numbers', async () => {
+    const p = (await owner.get('/projects')).body.data.find((x) => x.id === project.id);
+    assert.equal(p.tasks.byStatus.DONE, 2, 'the merged PR task and the closed-issue task');
+    assert.ok(p.tasks.byStatus.TODO >= 1);
+    assert.equal(p.tasks.doneThisWeek, 2);
+    assert.equal(p.tasks.overdue, 0);
+    assert.equal(p.team[0].name, 'Sita Dev');
+    assert.equal(p.github.repos[0].fullName, 'lishnu/sahara');
+    assert.ok(p.github.openPrs >= 1);
+    assert.equal(p.github.mergedThisWeek, 2);
+    assert.ok(p.github.lastActivityAt);
+  });
+
   it('disconnecting removes the repositories from HRMS', async () => {
     const cfg = (await owner.get('/integrations/github')).body.data;
     assert.equal((await owner.delete(`/integrations/github/installations/${cfg.installations[0].id}`)).status, 200);
