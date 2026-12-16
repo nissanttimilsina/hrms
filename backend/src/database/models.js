@@ -303,7 +303,7 @@ export function defineModels(sequelize) {
     startsOn: DataTypes.DATEONLY, endsOn: DataTypes.DATEONLY, createdBy: U, deletedAt: D,
   }, opts('projects'));
   const Task = sequelize.define('Task', {
-    id, tenantId, number: I, projectId: U, title: S, description: T, assigneeId: U, createdBy: U, priority: S, status: S,
+    id, tenantId, number: I, seq: I, projectId: U, title: S, description: T, assigneeId: U, createdBy: U, priority: S, status: S,
     progress: I, requiresReview: B, startOn: DataTypes.DATEONLY, dueOn: DataTypes.DATEONLY, estimateHours: DataTypes.DECIMAL(6, 2),
     loggedHours: DataTypes.DECIMAL(8, 2), tags: DataTypes.ARRAY(DataTypes.TEXT), blockedReason: T, completedAt: D, deletedAt: D,
   }, opts('tasks'));

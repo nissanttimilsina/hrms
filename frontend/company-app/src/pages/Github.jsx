@@ -204,7 +204,7 @@ export function Integrations() {
             </section>
           )}
 
-          <Note tone="info" title="Linking tasks to pull requests">Put the task key, such as <b>T-42</b>, in the pull request title, description or branch name (for example <code>feature/T-42-login</code>). The task then shows the pull request, moves to In review when it is opened, and to Done when it is merged (or stays In review if the task needs sign-off). You can also paste a pull request address on the task.</Note>
+          <Note tone="info" title="Linking tasks to pull requests">Put the task key, such as <b>MJ-12</b> (or <b>T-42</b>), in the pull request title, description or branch name (for example <code>feature/MJ-12-login</code>). Each task has a Copy branch name button. The task then shows the pull request, moves to In review when it is opened, and to Done when it is merged (or stays In review if the task needs sign-off). You can also paste a pull request address on the task.</Note>
         </CardBody>
       </Card>
       <ConfirmDialog open={!!off} onCancel={() => setOff(null)} onConfirm={() => disconnect.mutate(off.id)} loading={disconnect.isPending} destructive confirmLabel="Disconnect"
@@ -284,13 +284,16 @@ export function EngineeringActivity() {
 }
 
 // ------------------------------------------------------------------ on a task
+/** Branch name that links a pull request to the task by itself, e.g. feature/MJ-12-login-page. */
+export const branchName = (task) => `feature/${task.key}-${String(task.title).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)}`.replace(/-$/, '');
+
 export function TaskGithub({ task, canUpdate, onChange }) {
   const [url, setUrl] = useState('');
   const link = useAction((u) => api.post(`/tasks/${task.id}/github`, { url: u }), { success: 'Linked', onDone: () => { setUrl(''); onChange(); } });
   const unlink = useAction((itemId) => api.del(`/tasks/${task.id}/github/${itemId}`), { success: 'Unlinked', onDone: onChange });
   const items = task.github ?? [];
   const toast = useToast();
-  const branch = `feature/${task.key}-${String(task.title).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)}`.replace(/-$/, '');
+  const branch = branchName(task);
   const copy = async () => { try { await navigator.clipboard.writeText(branch); toast.success('Branch name copied'); } catch { toast.error('Could not copy. Select the name and copy it.'); } };
   if (!items.length && !canUpdate) return null;
   return (

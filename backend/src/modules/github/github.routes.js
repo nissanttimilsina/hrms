@@ -11,7 +11,7 @@ import { env } from '../../config/env.js';
 import { logger } from '../../utils/logger.js';
 import { ghConfigured, signState, readState, installUrl, verifyWebhook } from '../../services/github/client.js';
 import { handleWebhook, connectInstallation, syncInstallation } from '../../services/github/sync.js';
-import { employeeIdsInScope } from '../../services/work.service.js';
+import { employeeIdsInScope, label } from '../../services/work.service.js';
 import { getQueue, QUEUES } from '../../jobs/queues.js';
 
 const LOGIN = z.string().trim().toLowerCase().regex(/^[a-z0-9](?:[a-z0-9-]{0,38})$/, 'A GitHub username: letters, digits and hyphens');
@@ -202,8 +202,8 @@ githubRouter.get('/projects/:id', requirePermission('projects:view'), validate({
     const act = await activityFor(t, repoIds, { from, to, people });
     const repoName = new Map(repos.map((r) => [r.repoId, r.fullName]));
     const items = await app.GithubItem.findAll({ where: { repoId: repoIds.length ? repoIds : ['0'], state: 'OPEN' }, order: [['openedAt', 'ASC']], limit: 60, transaction: t });
-    const taskNums = new Map((await app.Task.findAll({ where: { id: items.map((i) => i.taskId).filter(Boolean) }, attributes: ['id', 'number'], transaction: t })).map((k) => [k.id, k.number]));
-    const present = (i) => ({ kind: i.kind, number: i.number, title: i.title, url: i.url, repo: repoName.get(i.repoId), draft: i.draft, author: who(people, i.authorLogin), reviewers: i.reviewerLogins, labels: i.labels, openedAt: i.openedAt, ageDays: Math.floor((Date.now() - new Date(i.openedAt)) / days(1)), task: i.taskId ? { id: i.taskId, key: `T-${taskNums.get(i.taskId)}` } : null });
+    const taskNums = new Map((await app.Task.findAll({ where: { id: items.map((i) => i.taskId).filter(Boolean) }, attributes: ['id', 'number', 'seq'], include: [{ model: app.Project, as: 'project', attributes: ['id', 'code'] }], transaction: t })).map((k) => [k.id, label(k)]));
+    const present = (i) => ({ kind: i.kind, number: i.number, title: i.title, url: i.url, repo: repoName.get(i.repoId), draft: i.draft, author: who(people, i.authorLogin), reviewers: i.reviewerLogins, labels: i.labels, openedAt: i.openedAt, ageDays: Math.floor((Date.now() - new Date(i.openedAt)) / days(1)), task: i.taskId ? { id: i.taskId, key: taskNums.get(i.taskId) } : null });
     const recent = await app.GithubEvent.findAll({ where: { repoId: repoIds.length ? repoIds : ['0'] }, order: [['occurredAt', 'DESC']], limit: 30, transaction: t });
     return {
       project: { id: project.id, name: project.name, color: project.color },

@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AppShell, ToastProvider, Skeleton, Button, SubscriptionBanner, BrandProvider } from '@hrms/shared-ui';
-import { LayoutDashboard, Users, Building2, Clock, CalendarDays, Wallet, Megaphone, ShieldCheck, CreditCard, LifeBuoy, Settings as Cog, Bell, UserRound, ScrollText, BarChart3, Fingerprint, ListTodo, FileText, ClipboardCheck, TrendingUp, FolderKanban, Gauge, Receipt, FileSignature, Landmark, Laptop, DoorOpen, Briefcase, GraduationCap, Target, ClipboardList, Heart, LineChart, Workflow, MessageCircleQuestion, CalendarClock, Sparkles, Plug, GitPullRequest } from 'lucide-react';
+import { LayoutDashboard, Users, Building2, Clock, CalendarDays, Wallet, Megaphone, ShieldCheck, CreditCard, LifeBuoy, Settings as Cog, Bell, UserRound, ScrollText, BarChart3, Fingerprint, ListTodo, FileText, ClipboardCheck, TrendingUp, FolderKanban, Gauge, Receipt, FileSignature, Landmark, Laptop, DoorOpen, Briefcase, GraduationCap, Target, ClipboardList, Heart, LineChart, Workflow, MessageCircleQuestion, CalendarClock, Sparkles, Plug, GitPullRequest, Sun } from 'lucide-react';
 import { AuthProvider, useAuth, api, dt } from './lib.jsx';
 import { Login, AcceptInvite, ForgotPassword, ResetPassword } from './pages/Auth.jsx';
 import { Dashboard } from './pages/Home.jsx';
@@ -25,6 +25,7 @@ import { Requests, RequestDetail, RequestForms } from './pages/Workflows.jsx';
 import { Devices } from './pages/Devices.jsx';
 import { Tasks, TaskDetail, DailyReport, WorkReports, WorkReportDetail, Performance, EmployeePerformance, Projects } from './pages/Work.jsx';
 import { Assistant } from './pages/Assistant.jsx';
+import { Today } from './pages/Today.jsx';
 import { Integrations, ProjectGithub, EngineeringActivity } from './pages/Github.jsx';
 import { Access, Announcements, Billing, Support, SupportTicket, Settings, Audit, MyProfile } from './pages/Admin.jsx';
 import './styles.css';
@@ -36,6 +37,7 @@ function buildNav(a, opts = {}) {
   return [
     { items: [{ key: '/', label: 'Dashboard', icon: I(LayoutDashboard) }, f('ai_assistant') && { key: '/assistant', label: 'AI assistant', icon: I(Sparkles) }] },
     me && { label: 'My work', items: [
+      f('tasks') && can('tasks:view') && { key: '/my-work/today', label: 'Today', icon: I(Sun) },
       f('tasks') && can('tasks:view') && { key: '/my-work/tasks', label: 'My tasks', icon: I(ListTodo) },
       f('tasks') && can('work_reports:create') && { key: '/my-work/report', label: 'Daily report', icon: I(FileText) },
       f('tasks') && { key: '/my-work/performance', label: 'My performance', icon: I(Gauge) },
@@ -61,6 +63,7 @@ function buildNav(a, opts = {}) {
     ] },
     f('tasks') && { label: 'Work', items: [
       (wide('tasks:view') || (!me && can('tasks:view'))) && { key: '/tasks', label: 'Tasks', icon: I(ListTodo) },
+      wide('tasks:view') && can('tasks:create') && { key: '/team-today', label: 'Team today', icon: I(Sun) },
       wide('work_reports:view') && { key: '/work-reports', label: 'Work reports', icon: I(ClipboardCheck) },
       wide('work_reports:view') && { key: '/performance', label: 'Performance', icon: I(TrendingUp) },
       can('projects:view') && (wide('tasks:view') || can('projects:create')) && { key: '/projects', label: 'Projects', icon: I(FolderKanban) },
@@ -174,6 +177,8 @@ function Shell() {
         <div className="mx-auto max-w-7xl">
           <Routes>
             <Route path="/" element={<Dashboard />} />
+            <Route path="/my-work/today" element={<Today />} />
+            <Route path="/team-today" element={<Today />} />
             <Route path="/my-work/tasks" element={<Tasks mineOnly />} />
             <Route path="/my-work/report" element={<DailyReport />} />
             <Route path="/my-work/performance" element={<EmployeePerformance self />} />

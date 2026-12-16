@@ -40,7 +40,7 @@ export function render(template, data = {}) {
   const body = lines.filter(Boolean);
   const text = [...body, cta?.text ?? '', '', '— Lishnu HRMS'].join('\n');
   const html = `<div style="font-family:Inter,Segoe UI,Arial,sans-serif;font-size:15px;color:#334155;max-width:560px">
-${body.map((l) => `<p>${esc(l)}</p>`).join('\n')}${cta?.html ?? ''}
+${body.map((l) => `<p>${esc(l).replace(/\n/g, "<br>")}</p>`).join('\n')}${cta?.html ?? ''}
 <p style="color:#94a3b8;font-size:12px;margin-top:32px">Lishnu HRMS · Lishnu Tech Pvt. Ltd., Kathmandu, Nepal</p></div>`;
   return { subject, text, html };
 }

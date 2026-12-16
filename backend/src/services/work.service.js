@@ -49,7 +49,39 @@ export function taskAbilities(req, task, assignee) {
   };
 }
 
-export const label = (task) => `T-${task.number}`;
+/** Short reference shown to people: MJ-12 (project code + order in project) when the project has a code, else T-110. */
+export const label = (task, project = task.project) => (project?.code && task.seq ? `${project.code}-${task.seq}` : `T-${task.number}`);
+
+/** Next serial number inside a project (or among tasks with no project). Call after nextTaskNumber (same lock). */
+export async function nextTaskSeq(t, projectId) {
+  const [{ n }] = await appDb.query('SELECT coalesce(max(seq), 0) + 1 AS n FROM tasks WHERE project_id IS NOT DISTINCT FROM CAST(:p AS uuid) AND deleted_at IS NULL', { replacements: { p: projectId ?? null }, type: QueryTypes.SELECT, transaction: t });
+  return Number(n);
+}
+
+/** Move a task to a position (1 = first) in its project and renumber the project 1..n with no gaps. */
+export async function moveTaskTo(t, task, position) {
+  await appDb.query('SELECT pg_advisory_xact_lock(hashtext(:k))', { replacements: { k: `tasks:${task.tenantId}` }, transaction: t });
+  const rows = await appDb.query('SELECT id FROM tasks WHERE project_id IS NOT DISTINCT FROM CAST(:p AS uuid) AND deleted_at IS NULL ORDER BY seq NULLS LAST, number', { replacements: { p: task.projectId ?? null }, type: QueryTypes.SELECT, transaction: t });
+  const ids = rows.map((r) => r.id).filter((id) => id !== task.id);
+  ids.splice(Math.max(0, Math.min(ids.length, position - 1)), 0, task.id);
+  await appDb.query('UPDATE tasks SET seq = x.ord FROM unnest(ARRAY[:ids]::uuid[]) WITH ORDINALITY AS x(id, ord) WHERE tasks.id = x.id', { replacements: { ids }, transaction: t });
+  return ids.indexOf(task.id) + 1;
+}
+
+/** Task references in free text: T-110 (company number) or MJ-12 (project code + order). */
+const REF = /\b([A-Z][A-Z0-9]{0,11})-(\d{1,7})\b/gi;
+export function refsIn(...texts) {
+  const out = new Map();
+  for (const s of texts.filter(Boolean)) for (const m of String(s).matchAll(REF)) out.set(`${m[1].toUpperCase()}-${Number(m[2])}`, { prefix: m[1].toUpperCase(), n: Number(m[2]) });
+  return [...out.values()];
+}
+/** The task a reference points to, or null. */
+export async function findTaskByRef(t, { prefix, n }) {
+  if (prefix === 'T') return app.Task.findOne({ where: { number: n, deletedAt: null }, transaction: t });
+  const project = await app.Project.findOne({ where: { code: prefix, deletedAt: null }, attributes: ['id'], transaction: t });
+  if (!project) return null;
+  return app.Task.findOne({ where: { projectId: project.id, seq: n, deletedAt: null }, transaction: t });
+}
 
 /** Next per-company task number (serialised per tenant inside the transaction). */
 export async function nextTaskNumber(t, tenantId) {
@@ -188,7 +220,7 @@ async function once(t, userId, n) {
 /** Morning: tasks due today and newly overdue tasks, one notification per task per day. */
 export async function tenantWorkReminders(tenantId, today) {
   return withTenant(tenantId, async (t) => {
-    const tasks = await app.Task.findAll({ where: { deletedAt: null, status: OPEN, dueOn: { [Op.lte]: today } }, transaction: t });
+    const tasks = await app.Task.findAll({ where: { deletedAt: null, status: OPEN, dueOn: { [Op.lte]: today } }, include: [{ model: app.Project, as: 'project', attributes: ['id', 'code'] }], transaction: t });
     let sent = 0;
     for (const k of tasks) {
       const uid = await userIdForEmployee(t, k.assigneeId);

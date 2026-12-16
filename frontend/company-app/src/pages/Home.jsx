@@ -55,7 +55,7 @@ function UpNext() {
   const { data: tasks, isPending } = useQuery({ queryKey: ['dash-tasks', 'mine'], queryFn: () => api.get('/tasks?view=mine&status=open&sort=dueOn&order=asc&pageSize=7') });
   return (
     <Card className="h-full">
-      <CardHeader title="Up next" description="Your open tasks by due date" actions={<Link to="/my-work/tasks" className="text-sm font-medium text-brand-700 hover:underline">All my tasks</Link>} />
+      <CardHeader title="Up next" description="Your open tasks by due date" actions={<Link to="/my-work/today" className="text-sm font-medium text-brand-700 hover:underline">Today's plan</Link>} />
       {isPending ? <CardBody><Skeleton className="h-40" /></CardBody> : !tasks?.length ? (
         <EmptyState icon={<CheckCircle2 className="size-5" />} title="Nothing open" description="New tasks assigned to you will appear here." />
       ) : (

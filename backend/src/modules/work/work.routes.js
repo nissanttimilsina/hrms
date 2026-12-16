@@ -9,12 +9,13 @@ import { audit, tenantActor } from '../../services/audit.service.js';
 import { notifyUsers } from '../../services/hr/notify.js';
 import { localDate, addDays, weekday } from '../../services/hr/calendar.js';
 import {
-  TASK_STATUSES, OPEN, PRIORITIES, employeeIdsInScope, wideScopes, loadEmployee, taskAbilities, label, nextTaskNumber,
+  TASK_STATUSES, OPEN, PRIORITIES, employeeIdsInScope, wideScopes, loadEmployee, taskAbilities, label, nextTaskNumber, nextTaskSeq, moveTaskTo, refsIn, findTaskByRef,
   logActivity, recomputeLoggedHours, reviewerUserIds, notifyTaskPeople, performance, weeklyTrend,
 } from '../../services/work.service.js';
 import { asyncHandler, ok, created, pageMeta, patchOf } from '../../utils/http.js';
 import { NotFound, Forbidden, BadRequest, Conflict } from '../../utils/errors.js';
 import { githubForTask, linkByUrl } from '../github/github.routes.js';
+import { dayPlan } from '../../services/work-plan.js';
 
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const idParam = { params: z.object({ id: z.string().uuid() }) };
@@ -25,11 +26,11 @@ const EMP = ['id', 'firstName', 'lastName', 'employeeCode', 'managerId', 'depart
 function presentTask(k, extra = {}) {
   const j = k.toJSON ? k.toJSON() : k;
   return {
-    id: j.id, key: `T-${j.number}`, number: j.number, title: j.title, description: j.description, priority: j.priority, status: j.status,
+    id: j.id, key: label(j), number: j.number, seq: j.seq ?? null, title: j.title, description: j.description, priority: j.priority, status: j.status,
     progress: j.progress, requiresReview: j.requiresReview, startOn: j.startOn, dueOn: j.dueOn, estimateHours: j.estimateHours != null ? Number(j.estimateHours) : null,
     loggedHours: Number(j.loggedHours ?? 0), tags: j.tags ?? [], blockedReason: j.blockedReason, completedAt: j.completedAt, createdAt: j.createdAt, updatedAt: j.updatedAt,
     assignee: j.assignee ? { id: j.assignee.id, name: name(j.assignee), employeeCode: j.assignee.employeeCode } : { id: j.assigneeId },
-    project: j.project ? { id: j.project.id, name: j.project.name, color: j.project.color } : null,
+    project: j.project ? { id: j.project.id, name: j.project.name, color: j.project.color, code: j.project.code ?? null } : null,
     createdBy: j.creator ? { id: j.creator.id, name: j.creator.fullName } : { id: j.createdBy },
     ...extra,
   };
@@ -46,7 +47,7 @@ const taskList = z.object({
   projectId: z.string().uuid().optional(),
   due: z.enum(['overdue', 'today', 'week', 'none']).optional(),
   search: z.string().trim().max(100).optional(),
-  sort: z.enum(['dueOn', 'priority', 'createdAt', 'updatedAt', 'number', 'progress']).default('dueOn'),
+  sort: z.enum(['dueOn', 'priority', 'createdAt', 'updatedAt', 'number', 'progress', 'order']).default('dueOn'),
   order: z.enum(['asc', 'desc']).default('asc'),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(200).default(50),
@@ -61,7 +62,7 @@ async function visibleWhere(req, t) {
 }
 const include = () => [
   { model: app.Employee, as: 'assignee', attributes: EMP },
-  { model: app.Project, as: 'project', attributes: ['id', 'name', 'color'] },
+  { model: app.Project, as: 'project', attributes: ['id', 'name', 'color', 'code', 'endsOn'] },
   { model: app.User, as: 'creator', attributes: ['id', 'fullName'] },
 ];
 const PRIORITY_ORDER = "CASE \"Task\".\"priority\" WHEN 'URGENT' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 ELSE 3 END";
@@ -85,9 +86,12 @@ tasksRouter.get('/', requirePermission('tasks:view'), validate({ query: taskList
     if (q.due === 'none') and.push({ dueOn: null });
     if (q.search) {
       const n = Number(q.search.replace(/^t-/i, ''));
-      and.push({ [Op.or]: [{ title: { [Op.iLike]: `%${q.search}%` } }, ...(Number.isInteger(n) && n > 0 ? [{ number: n }] : [])] });
+      const [ref] = /^[a-z][a-z0-9]{0,11}-\d+$/i.test(q.search) ? refsIn(q.search) : [];
+      const byRef = ref ? await findTaskByRef(t, ref) : null;
+      and.push({ [Op.or]: [{ title: { [Op.iLike]: `%${q.search}%` } }, ...(Number.isInteger(n) && n > 0 ? [{ number: n }] : []), ...(byRef ? [{ id: byRef.id }] : [])] });
     }
-    const order = q.sort === 'priority' ? [[app.Task.sequelize.literal(PRIORITY_ORDER), q.order.toUpperCase()], ['dueOn', 'ASC NULLS LAST']]
+    const order = q.sort === 'order' ? [[{ model: app.Project, as: 'project' }, 'name', 'ASC NULLS LAST'], ['seq', 'ASC NULLS LAST']]
+      : q.sort === 'priority' ? [[app.Task.sequelize.literal(PRIORITY_ORDER), q.order.toUpperCase()], ['dueOn', 'ASC NULLS LAST']]
       : q.sort === 'dueOn' ? [['dueOn', `${q.order.toUpperCase()} NULLS LAST`], [app.Task.sequelize.literal(PRIORITY_ORDER), 'ASC']]
         : [[q.sort, q.order.toUpperCase()]];
     // Tie-break on the task number so pages are stable: without it, tasks with equal keys
@@ -158,13 +162,43 @@ tasksRouter.post('/', requirePermission('tasks:create'), validate({ body: taskBo
     if (!assignee) throw BadRequest('Employee not found', [{ path: 'assigneeId', message: 'Not found' }]);
     if (!recordInScope(req.scopes, req.auth.principal, assignee)) throw Forbidden('You can only assign tasks to people you manage', 'OUT_OF_SCOPE');
     if (b.projectId && !(await app.Project.count({ where: { id: b.projectId, deletedAt: null }, transaction: t }))) throw BadRequest('Project not found', [{ path: 'projectId', message: 'Not found' }]);
-    const k = await app.Task.create({ ...b, assigneeId, tenantId: req.auth.tenantId, createdBy: req.auth.userId, number: await nextTaskNumber(t, req.auth.tenantId), status: 'TODO', progress: 0 }, { transaction: t });
+    const number = await nextTaskNumber(t, req.auth.tenantId);
+    const k = await app.Task.create({ ...b, assigneeId, tenantId: req.auth.tenantId, createdBy: req.auth.userId, number, seq: await nextTaskSeq(t, b.projectId), status: 'TODO', progress: 0 }, { transaction: t });
+    k.project = b.projectId ? await app.Project.findByPk(b.projectId, { attributes: ['id', 'code'], transaction: t }) : null;
     await logActivity(t, req, k, 'CREATED', { to: { assignee: name(assignee), dueOn: b.dueOn ?? null, priority: b.priority } });
     await notifyTaskPeople(t, req, k, { to: ['assignee'], title: `New task: ${label(k)} ${k.title}`.slice(0, 200), body: [b.dueOn && `Due ${b.dueOn}`, `Priority ${b.priority.toLowerCase()}`].filter(Boolean).join(' · '), email: true });
     await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'task.create', entityType: 'task', entityId: k.id, after: { title: k.title, assigneeId }, req });
     return app.Task.findByPk(k.id, { include: include(), transaction: t });
   });
   return created(res, presentTask(task));
+}));
+
+/**
+ * Today's plan for the signed-in person (or, for a manager, someone in their tasks:view scope): the task to work on
+ * now, today's list in order, what comes next, what is waiting for review or blocked, and project progress.
+ */
+tasksRouter.get('/today', requirePermission('tasks:view'), validate({ query: z.object({ employeeId: z.string().uuid().optional() }).strict() }), asyncHandler(async (req, res) => {
+  const tz = req.auth.ctx.tenant.timezone;
+  const out = await req.tx(async (t) => {
+    const me = req.auth.principal.employeeId;
+    const id = req.query.employeeId ?? me;
+    if (!id) throw BadRequest('Your login is not linked to an employee profile');
+    if (id !== me) {
+      const emp = await loadEmployee(t, id);
+      if (!emp || !recordInScope(req.auth.grants.get('tasks:view')?.scopes ?? [], req.auth.principal, emp)) throw NotFound('Employee');
+    }
+    const plan = await dayPlan(t, id, { tz });
+    if (!plan) throw NotFound('Employee');
+    const size = new Map(plan.projects.map((p) => [p.id, p.size]));
+    const td = plan.date;
+    const p = (k) => presentTask(k, { overdue: OPEN.includes(k.status) && !!k.dueOn && k.dueOn < td, projectSize: k.projectId ? size.get(k.projectId) ?? null : null });
+    return {
+      ...plan, current: plan.current ? p(plan.current) : null,
+      today: plan.today.map(p), next: plan.next.slice(0, 10).map(p), nextCount: plan.next.length,
+      review: plan.review.map(p), blocked: plan.blocked.map(p), doneToday: plan.doneToday.map(p),
+    };
+  });
+  return ok(res, out);
 }));
 
 async function loadTask(req, t) {
@@ -186,6 +220,7 @@ tasksRouter.get('/:id', requirePermission('tasks:view'), validate(idParam), asyn
       abilities: { canManage: ab.canManage, canUpdate: ab.canUpdate, canDelete: ab.canDelete, isAssignee: ab.isAssignee },
       activity: activity.map((a) => ({ id: a.id, kind: a.kind, body: a.body, from: a.fromValue, to: a.toValue, at: a.createdAt, author: a.author ? { id: a.author.id, name: a.author.fullName } : null })),
       reportEntries, github,
+      projectSize: k.projectId ? await app.Task.count({ where: { projectId: k.projectId, deletedAt: null }, transaction: t }) : null,
     });
   });
   return ok(res, out);
@@ -228,6 +263,7 @@ const patchBody = z.object({
   progress: z.coerce.number().int().min(0).max(100).optional(),
   blockedReason: z.string().trim().max(1000).nullable().optional(),
   note: z.string().trim().max(2000).optional(),   // optional comment recorded with a status/progress change
+  position: z.coerce.number().int().min(1).max(100000).optional(), // place in the project's order (1 = first)
 }).strict();
 const MANAGER_FIELDS = ['title', 'description', 'assigneeId', 'projectId', 'priority', 'startOn', 'dueOn', 'estimateHours', 'requiresReview', 'tags'];
 
@@ -267,8 +303,18 @@ tasksRouter.patch('/:id', requirePermission('tasks:edit'), validate({ ...idParam
     patch.completedAt = status === 'DONE' ? (k.completedAt ?? new Date()) : null;
     patch.blockedReason = status === 'BLOCKED' ? (b.blockedReason ?? k.blockedReason) : null;
 
-    const before = { status: k.status, progress: k.progress, assigneeId: k.assigneeId, dueOn: k.dueOn, priority: k.priority };
+    const before = { status: k.status, progress: k.progress, assigneeId: k.assigneeId, dueOn: k.dueOn, priority: k.priority, seq: k.seq };
+    if (b.position !== undefined && !ab.canManage) throw Forbidden('Only the person who assigned this task or a manager can change the order', 'NOT_TASK_MANAGER');
+    if (patch.projectId !== undefined) {
+      await nextTaskNumber(t, req.auth.tenantId); // takes the company task lock
+      patch.seq = await nextTaskSeq(t, patch.projectId);
+    }
     await k.update(patch, { transaction: t });
+    if (patch.projectId !== undefined) k.project = patch.projectId ? await app.Project.findByPk(patch.projectId, { attributes: ['id', 'name', 'color', 'code'], transaction: t }) : null;
+    if (b.position !== undefined && b.position !== k.seq) {
+      const pos = await moveTaskTo(t, k, b.position);
+      await logActivity(t, req, k, 'EDITED', { body: `Moved to number ${pos} in the order`, from: { seq: before.seq }, to: { seq: pos } });
+    }
     if (before.status !== status) await logActivity(t, req, k, 'STATUS', { from: { status: before.status, progress: before.progress }, to: { status, progress }, body: b.note ?? (status === 'BLOCKED' ? patch.blockedReason : null) });
     else if (before.progress !== progress) await logActivity(t, req, k, 'PROGRESS', { from: { progress: before.progress }, to: { progress }, body: b.note ?? null });
     else if (b.note) await logActivity(t, req, k, 'COMMENT', { body: b.note });
@@ -403,7 +449,7 @@ function presentReport(r, extra = {}) {
     employee: j.employee ? { id: j.employee.id, name: name(j.employee), employeeCode: j.employee.employeeCode } : { id: j.employeeId },
     items: (j.items ?? []).sort((a, b) => a.sortOrder - b.sortOrder).map((i) => ({
       id: i.id, description: i.description, hours: Number(i.hours), progress: i.progress, completed: i.completed,
-      task: i.task ? { id: i.task.id, key: `T-${i.task.number}`, title: i.task.title, status: i.task.status, progress: i.task.progress } : null,
+      task: i.task ? { id: i.task.id, key: label(i.task), title: i.task.title, status: i.task.status, progress: i.task.progress } : null,
     })),
     ...extra,
   };
@@ -411,7 +457,7 @@ function presentReport(r, extra = {}) {
 const reportInclude = () => [
   { model: app.Employee, as: 'employee', attributes: EMP },
   { model: app.User, as: 'reviewer', attributes: ['id', 'fullName'] },
-  { model: app.WorkReportItem, as: 'items', include: [{ model: app.Task, as: 'task', attributes: ['id', 'number', 'title', 'status', 'progress'] }] },
+  { model: app.WorkReportItem, as: 'items', include: [{ model: app.Task, as: 'task', attributes: ['id', 'number', 'seq', 'title', 'status', 'progress'], include: [{ model: app.Project, as: 'project', attributes: ['id', 'code'] }] }] },
 ];
 
 /** My report for a date, plus what is needed to fill it in (open tasks, attendance). */

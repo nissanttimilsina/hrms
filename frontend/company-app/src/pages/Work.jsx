@@ -65,7 +65,44 @@ const Avatar = ({ name, className }) => {
   return <span className={cn('grid size-7 shrink-0 place-items-center rounded-full bg-brand-100 text-[11px] font-semibold text-brand-700', className)} title={name}>{init}</span>;
 };
 
-function useAssignees(enabled) {
+/** Task details written as plain text, shown readably: bullet and numbered lines become lists, "Done when:"-style
+ *  labels stand out, and links can be clicked. */
+const LABEL_LINE = /^([A-Z][A-Za-z /&-]{1,30}):\s*(.*)$/;
+const linkify = (text) => String(text).split(/(https?:\/\/[^\s)]+)/g).map((part, i) => (/^https?:\/\//.test(part)
+  ? <a key={i} href={part} target="_blank" rel="noreferrer" className="break-all font-medium text-brand-700 underline underline-offset-2">{part}</a> : part));
+export function TaskText({ text, className }) {
+  if (!text?.trim()) return <p className={cn('text-sm text-ink-400', className)}>No details added.</p>;
+  const blocks = []; let list = null;
+  for (const raw of text.replace(/\r/g, '').split('\n')) {
+    const line = raw.trim();
+    const bullet = line.match(/^[-*•]\s+(.*)$/); const num = line.match(/^(\d{1,2})[.)]\s+(.*)$/);
+    if (bullet || num) {
+      const kind = num ? 'ol' : 'ul';
+      if (!list || list.kind !== kind) { list = { kind, items: [] }; blocks.push(list); }
+      list.items.push(num ? num[2] : bullet[1]);
+      continue;
+    }
+    list = null;
+    if (!line) { blocks.push({ kind: 'gap' }); continue; }
+    const lab = line.match(LABEL_LINE);
+    blocks.push(lab && !/^https?$/i.test(lab[1]) ? { kind: 'label', label: lab[1], text: lab[2] } : { kind: 'p', text: line });
+  }
+  return (
+    <div className={cn('space-y-2 text-sm leading-relaxed text-ink-700', className)}>
+      {blocks.map((b, i) => {
+        if (b.kind === 'gap') return <div key={i} className="h-1" />;
+        if (b.kind === 'ul') return <ul key={i} className="list-disc space-y-1 pl-5">{b.items.map((x, j) => <li key={j}>{linkify(x)}</li>)}</ul>;
+        if (b.kind === 'ol') return <ol key={i} className="list-decimal space-y-1 pl-5">{b.items.map((x, j) => <li key={j}>{linkify(x)}</li>)}</ol>;
+        if (b.kind === 'label') return <p key={i}><span className="font-semibold text-ink-900">{b.label}:</span>{b.text ? <> {linkify(b.text)}</> : null}</p>;
+        return <p key={i}>{linkify(b.text)}</p>;
+      })}
+    </div>
+  );
+}
+/** "Task 12 of 157 in MeroJodi" */
+export const orderLine = (t) => (t.project && t.seq ? `Task ${t.seq}${t.projectSize ? ` of ${t.projectSize}` : ''} in ${t.project.name}` : null);
+
+export function useAssignees(enabled) {
   return useQuery({ queryKey: ['assignees'], queryFn: () => api.get('/tasks/assignees'), enabled, staleTime: 60_000 });
 }
 function useProjects() {
@@ -84,7 +121,7 @@ export function TaskDialog({ open, onClose, task, defaultAssignee, onSaved }) {
     onDone: (r) => { onClose(); onSaved?.(r); },
   });
   const initial = task
-    ? { ...task, assigneeId: task.assignee.id, projectId: task.project?.id ?? '', estimateHours: task.estimateHours ?? '' }
+    ? { ...task, assigneeId: task.assignee.id, projectId: task.project?.id ?? '', estimateHours: task.estimateHours ?? '', position: task.seq ?? '' }
     : { priority: 'MEDIUM', assigneeId: defaultAssignee ?? a.employeeId ?? '' };
   return (
     <FormDialog open={open} onClose={onClose} title={task ? `Edit ${task.key}` : 'New task'} description={task ? undefined : 'The person you assign it to is notified by email and in the app.'}
@@ -98,14 +135,17 @@ export function TaskDialog({ open, onClose, task, defaultAssignee, onSaved }) {
         { name: 'estimateHours', label: 'Estimated hours', type: 'number', nullable: true },
         { name: 'startOn', label: 'Start', type: 'date' },
         { name: 'dueOn', label: 'Due', type: 'date' },
+        task?.project && task.seq && { name: 'position', label: `Order in ${task.project.name}`, type: 'number', hint: `Now ${task.key}. 1 is first; the tasks after it move down one place.` },
         { name: 'requiresReview', type: 'checkbox', checkLabel: 'Needs my review before it counts as done', span: 2 },
-      ]}
+      ].filter(Boolean)}
       onSubmit={(b) => {
         const body = { ...b, projectId: b.projectId || null, dueOn: b.dueOn ? b.dueOn.slice(0, 10) : null, startOn: b.startOn ? b.startOn.slice(0, 10) : null, requiresReview: !!b.requiresReview };
         const keys = ['title', 'description', 'assigneeId', 'projectId', 'priority', 'estimateHours', 'startOn', 'dueOn', 'requiresReview'];
         const orig = task ? { ...task, assigneeId: task.assignee.id, projectId: task.project?.id ?? null } : {};
         const same = (k) => (k === 'estimateHours' ? Number(body[k] ?? -1) === Number(orig[k] ?? -1) : (body[k] ?? null) === (orig[k] ?? null));
-        save.mutate(Object.fromEntries(keys.filter((k) => body[k] !== undefined && (!task || !same(k))).map((k) => [k, body[k]])));
+        const out = Object.fromEntries(keys.filter((k) => body[k] !== undefined && (!task || !same(k))).map((k) => [k, body[k]]));
+        if (task?.seq && b.position && Number(b.position) !== task.seq && out.projectId === undefined) out.position = Number(b.position);
+        save.mutate(out);
       }} />
   );
 }
@@ -122,7 +162,7 @@ export function Tasks({ mineOnly }) {
   const [mode, setMode] = useState(() => { try { return localStorage.getItem('tasks.mode') ?? 'list'; } catch { return 'list'; } });
   const [creating, setCreating] = useState(sp.get('new') === '1');
   // The board shows every status, so it loads all tasks (not just open ones) in one page.
-  const list = useList('/tasks', { view, sort: 'dueOn', order: 'asc', ...(mode === 'board' ? { status: undefined, pageSize: 200 } : { status: 'open', pageSize: 50 }), ...(sp.get('projectId') && { projectId: sp.get('projectId') }) }, { refetchInterval: 30_000 }); // status moves from GitHub appear without reloading
+  const list = useList('/tasks', { view, sort: view === 'mine' ? 'order' : 'dueOn', order: 'asc', ...(mode === 'board' ? { status: undefined, pageSize: 200 } : { status: 'open', pageSize: 50 }), ...(sp.get('projectId') && { projectId: sp.get('projectId') }) }, { refetchInterval: 30_000 }); // status moves from GitHub appear without reloading
   useEffect(() => { list.set({ view }); }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
   const { data: sum } = useQuery({ queryKey: ['tasks-summary', view], queryFn: () => api.get(`/tasks/summary?view=${view === 'created' ? 'all' : view}`) });
   const { data: projects = [] } = useProjects();
@@ -183,7 +223,7 @@ export function Tasks({ mineOnly }) {
         </div>
       )}
       <div className="mb-4 flex flex-wrap gap-2">
-        <Input placeholder="Search title or T-12…" className="max-w-xs" defaultValue={list.params.search ?? ''} onChange={(e) => list.set({ search: e.target.value || undefined })} aria-label="Search tasks" />
+        <Input placeholder="Search title or MJ-12…" className="max-w-xs" defaultValue={list.params.search ?? ''} onChange={(e) => list.set({ search: e.target.value || undefined })} aria-label="Search tasks" />
         {mode === 'list' && <div className="w-40"><Select aria-label="Status" value={list.params.status ?? ''} onChange={(e) => list.set({ status: e.target.value || undefined })} placeholder="Any status" options={[{ value: 'open', label: 'Open' }, ...Object.entries(STATUS).map(([value, s]) => ({ value, label: s.label }))]} /></div>}
         <div className="w-36"><Select aria-label="Priority" value={list.params.priority ?? ''} onChange={(e) => list.set({ priority: e.target.value || undefined })} placeholder="Any priority" options={Object.entries(PRIORITY).map(([value, p]) => ({ value, label: p.label }))} /></div>
         <div className="w-40"><Select aria-label="Due" value={list.params.due ?? ''} onChange={(e) => list.set({ due: e.target.value || undefined })} placeholder="Any due date" options={[{ value: 'overdue', label: 'Overdue' }, { value: 'today', label: 'Due today' }, { value: 'week', label: 'Next 7 days' }, { value: 'none', label: 'No due date' }]} /></div>
@@ -194,7 +234,7 @@ export function Tasks({ mineOnly }) {
           onRowClick={(r) => nav(`/tasks/${r.id}`)}
           empty={<EmptyState icon={<CheckCircle2 className="size-5" />} title={list.params.status === 'open' ? 'Nothing open here' : 'No tasks match'} description={a.can('tasks:create') ? 'Create a task and assign it to someone.' : 'Tasks assigned to you will appear here.'} action={a.can('tasks:create') && <Button size="sm" onClick={() => setCreating(true)}><Plus className="size-4" />New task</Button>} />}
           columns={[
-            { key: 'number', header: 'Task', sortable: true, render: (r) => (
+            { key: 'order', header: 'Task', sortable: true, render: (r) => (
               <div className="min-w-56">
                 <p className="font-medium text-ink-900"><span className="mr-1.5 text-xs font-normal text-ink-400">{r.key}</span>{r.title}</p>
                 {r.project && <p className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-500"><span className="size-2 rounded-full" style={{ background: r.project.color }} />{r.project.name}</p>}
@@ -306,9 +346,12 @@ export function TaskDetail() {
         <div className="space-y-5">
           <Card>
             <CardBody className="space-y-4 py-5">
-              <div className="flex flex-wrap items-center gap-2 text-sm"><span className="font-medium text-ink-400">{t.key}</span><StatusPill value={t.status} /><PriorityFlag value={t.priority} />{t.overdue && <Badge tone="danger">Overdue</Badge>}{t.requiresReview && <Badge tone="brand">Needs review</Badge>}</div>
-              <h1 className="text-xl font-semibold text-ink-900">{t.title}</h1>
-              {t.description ? <p className="whitespace-pre-wrap text-sm leading-relaxed text-ink-700">{t.description}</p> : <p className="text-sm text-ink-400">No details added.</p>}
+              <div className="flex flex-wrap items-center gap-2 text-sm"><span className="rounded-md bg-ink-900 px-2 py-0.5 text-xs font-semibold tracking-wide text-white">{t.key}</span><StatusPill value={t.status} /><PriorityFlag value={t.priority} />{t.overdue && <Badge tone="danger">Overdue</Badge>}{t.requiresReview && <Badge tone="brand">Needs review</Badge>}</div>
+              <div>
+                <h1 className="text-xl font-semibold text-ink-900">{t.title}</h1>
+                {orderLine(t) && <p className="mt-1 text-sm text-ink-500">{orderLine(t)}</p>}
+              </div>
+              <TaskText text={t.description} />
               {t.status === 'BLOCKED' && t.blockedReason && <p className="flex items-start gap-2 rounded-lg bg-danger-50 p-3 text-sm text-danger-700"><AlertTriangle className="mt-0.5 size-4 shrink-0" />{t.blockedReason}</p>}
               {actions.length > 0 && <div className="flex flex-wrap gap-2 border-t border-line pt-4">{actions.map(([l, fn, v]) => <Button key={l} variant={v} size="sm" loading={patch.isPending} onClick={fn}>{l}</Button>)}</div>}
             </CardBody>

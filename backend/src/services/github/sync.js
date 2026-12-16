@@ -10,12 +10,11 @@
 import { Op } from 'sequelize';
 import { app, systemDb, withTenant } from '../../database/index.js';
 import { asApp, asInstallation } from './client.js';
-import { nextTaskNumber } from '../work.service.js';
+import { nextTaskNumber, nextTaskSeq, refsIn, findTaskByRef, label } from '../work.service.js';
 import { notifyUsers } from '../hr/notify.js';
 import { logger } from '../../utils/logger.js';
 
-const KEY = /\bT-(\d{1,7})\b/gi;
-const keysIn = (...texts) => [...new Set(texts.filter(Boolean).flatMap((s) => [...String(s).matchAll(KEY)].map((m) => Number(m[1]))))];
+const projectOf = (t, task) => (task.projectId ? app.Project.findByPk(task.projectId, { attributes: ['id', 'code'], transaction: t }) : null);
 const lower = (s) => (s ? String(s).toLowerCase() : null);
 const OPEN_TASK = ['TODO', 'IN_PROGRESS', 'BLOCKED', 'IN_REVIEW'];
 
@@ -62,8 +61,8 @@ const activity = (t, task, kind, body, from = null, to = null) => app.TaskActivi
 /** Link the item to the task its title/description/branch names, if it is not linked yet. */
 async function link(t, repo, item, g) {
   if (item.taskId) return app.Task.findOne({ where: { id: item.taskId, deletedAt: null }, transaction: t });
-  for (const n of keysIn(g.title, g.body, g.head?.ref)) {
-    const task = await app.Task.findOne({ where: { number: n, deletedAt: null }, transaction: t });
+  for (const ref of refsIn(g.title, g.body, g.head?.ref)) {
+    const task = await findTaskByRef(t, ref);
     if (!task) continue;
     await item.update({ taskId: task.id }, { transaction: t });
     await activity(t, task, 'GITHUB', `Linked ${item.kind === 'PR' ? 'pull request' : 'issue'} #${item.number} in ${repo.fullName}: ${item.title}`, null, { url: item.url, kind: item.kind, number: item.number, repo: repo.fullName });
@@ -77,7 +76,7 @@ async function setStatus(t, task, to, why) {
   const from = { status: task.status, progress: task.progress };
   await task.update({ status: to, ...(to === 'DONE' ? { progress: 100, completedAt: task.completedAt ?? new Date() } : { completedAt: null }) }, { transaction: t });
   await activity(t, task, 'STATUS', `By GitHub: ${why}`, from, { status: to, progress: task.progress });
-  if (to === 'DONE') await notifyUsers(t, [task.createdBy], { type: 'task.completed', title: `Completed by GitHub: T-${task.number} ${task.title}`.slice(0, 200), body: why, link: `/tasks/${task.id}` });
+  if (to === 'DONE') await notifyUsers(t, [task.createdBy], { type: 'task.completed', title: `Completed by GitHub: ${label(task, await projectOf(t, task))} ${task.title}`.slice(0, 200), body: why, link: `/tasks/${task.id}` });
 }
 
 async function employeeForLogin(t, login) {
@@ -95,12 +94,12 @@ async function taskFromIssue(t, tenantId, repo, item, g) {
   const labels = (g.labels ?? []).map((l) => String(l.name ?? l).toLowerCase());
   const priority = labels.some((l) => /urgent|critical|p0/.test(l)) ? 'URGENT' : labels.some((l) => /bug|high|p1/.test(l)) ? 'HIGH' : 'MEDIUM';
   const task = await app.Task.create({
-    tenantId, number: await nextTaskNumber(t, tenantId), projectId: repo.projectId, title: `#${g.number} ${String(g.title ?? '').trim()}`.slice(0, 200),
+    tenantId, number: await nextTaskNumber(t, tenantId), seq: await nextTaskSeq(t, repo.projectId), projectId: repo.projectId, title: `#${g.number} ${String(g.title ?? '').trim()}`.slice(0, 200),
     description: `${String(g.body ?? '').slice(0, 9000)}\n\nGitHub issue: ${g.html_url}`.trim(), assigneeId, createdBy: inst.createdBy, priority, status: 'TODO', tags: ['github'],
   }, { transaction: t });
   await activity(t, task, 'CREATED', `Created from GitHub issue #${g.number} in ${repo.fullName}`);
   await item.update({ taskId: task.id, taskFromIssue: true }, { transaction: t });
-  await notifyUsers(t, [(await app.User.findOne({ where: { employeeId: assigneeId }, attributes: ['id'], transaction: t }))?.id], { type: 'task.assigned', title: `New task from GitHub: T-${task.number} ${task.title}`.slice(0, 200), link: `/tasks/${task.id}` });
+  await notifyUsers(t, [(await app.User.findOne({ where: { employeeId: assigneeId }, attributes: ['id'], transaction: t }))?.id], { type: 'task.assigned', title: `New task from GitHub: ${label(task, await projectOf(t, task))} ${task.title}`.slice(0, 200), link: `/tasks/${task.id}` });
   return task;
 }
 
