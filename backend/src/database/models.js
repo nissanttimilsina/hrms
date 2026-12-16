@@ -323,7 +323,7 @@ export function defineModels(sequelize) {
   const GithubItem = sequelize.define('GithubItem', {
     id, tenantId, repoId: BIG, kind: S, number: I, title: S, state: S, draft: B, authorLogin: S,
     assigneeLogins: DataTypes.ARRAY(DataTypes.TEXT), reviewerLogins: DataTypes.ARRAY(DataTypes.TEXT), labels: DataTypes.ARRAY(DataTypes.TEXT),
-    url: S, headRef: S, additions: I, deletions: I, openedAt: D, closedAt: D, mergedAt: D, taskId: U, taskFromIssue: B,
+    url: S, headRef: S, additions: I, deletions: I, openedAt: D, closedAt: D, mergedAt: D, taskId: U, taskFromIssue: B, headSha: S, checksState: S, checks: DataTypes.JSONB, reviewState: S, reviewedBy: S,
   }, opts('github_items'));
   const GithubEvent = sequelize.define('GithubEvent', {
     id, tenantId, repoId: BIG, kind: S, actorLogin: S, number: I, title: S, url: S, commits: I, occurredAt: D, dedupeKey: S,

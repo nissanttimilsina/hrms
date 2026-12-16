@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { Op } from 'sequelize';
 import { app } from '../../database/index.js';
-import { requirePermission } from '../../middleware/authorize.js';
+import { requirePermission, requireFeature } from '../../middleware/authorize.js';
 import { validate } from '../../middleware/common.js';
 import { recordInScope } from '../../services/rbac.service.js';
 import { audit, tenantActor } from '../../services/audit.service.js';
@@ -14,7 +14,8 @@ import {
 } from '../../services/work.service.js';
 import { asyncHandler, ok, created, pageMeta, patchOf } from '../../utils/http.js';
 import { NotFound, Forbidden, BadRequest, Conflict } from '../../utils/errors.js';
-import { githubForTask, linkByUrl } from '../github/github.routes.js';
+import { githubForTask, linkByUrl, reviewPullRequest } from '../github/github.routes.js';
+import { draftTaskDetails } from '../../services/ai/task-writer.js';
 import { dayPlan } from '../../services/work-plan.js';
 import { teamSummary, projectHealth } from '../../services/work-summary.js';
 import {
@@ -360,6 +361,47 @@ tasksRouter.delete('/:id/dependencies/:linkId', requirePermission('tasks:edit'),
   return ok(res, out);
 }));
 
+// ---------------------------------------------------------------- pull request review, AI drafts
+tasksRouter.post('/:id/github/:itemId/review', requirePermission('tasks:edit'), validate({ params: z.object({ id: z.string().uuid(), itemId: z.string().uuid() }), body: z.object({ event: z.enum(['APPROVE', 'REQUEST_CHANGES', 'COMMENT']), body: z.string().trim().max(5000).optional() }).strict() }), asyncHandler(async (req, res) => {
+  if (req.body.event !== 'APPROVE' && !req.body.body) throw BadRequest('Write what should change', [{ path: 'body', message: 'Required' }]);
+  const out = await req.tx(async (t) => {
+    const { k, ab } = await loadTask(req, t);
+    if (!ab.canManage) throw Forbidden('Only the person who assigned this task or a manager can review its pull request', 'NOT_TASK_MANAGER');
+    const item = await app.GithubItem.findOne({ where: { id: req.params.itemId, taskId: k.id }, transaction: t });
+    if (!item) throw NotFound('Pull request');
+    const reviewer = (await app.User.findByPk(req.auth.userId, { attributes: ['fullName'], transaction: t }))?.fullName ?? 'a manager';
+    const state = await reviewPullRequest(t, { task: k, item, event: req.body.event, body: req.body.body, reviewer });
+    await logActivity(t, req, k, 'GITHUB', { body: `${state === 'approved' ? 'Approved' : state === 'changes_requested' ? 'Asked for changes on' : 'Commented on'} pull request #${item.number}${req.body.body ? `: ${req.body.body}` : ''}`.slice(0, 2000) });
+    if (state === 'changes_requested' && k.status === 'IN_REVIEW') {
+      await k.update({ status: 'IN_PROGRESS', completedAt: null }, { transaction: t });
+      await logActivity(t, req, k, 'STATUS', { from: { status: 'IN_REVIEW', progress: k.progress }, to: { status: 'IN_PROGRESS', progress: k.progress } });
+      await notifyTaskPeople(t, req, k, { to: ['assignee'], title: `Changes requested: ${label(k)} ${k.title}`.slice(0, 200), body: req.body.body, email: true });
+    }
+    await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'task.github_review', entityType: 'task', entityId: k.id, after: { pr: item.number, state }, req });
+    return { state };
+  });
+  return ok(res, out);
+}));
+
+async function aiContext(t, k) {
+  const project = k.projectId ? await app.Project.findByPk(k.projectId, { attributes: ['id', 'name', 'description', 'code'], transaction: t }) : null;
+  const emp = await app.Employee.findByPk(k.assigneeId, { attributes: ['id', 'designationId'], transaction: t });
+  const role = emp?.designationId && app.Designation ? (await app.Designation.findByPk(emp.designationId, { attributes: ['name'], transaction: t }))?.name : null;
+  const others = k.projectId ? await app.Task.findAll({ where: { projectId: k.projectId, deletedAt: null, id: { [Op.ne]: k.id } }, attributes: ['number', 'seq', 'title'], order: [['seq', 'ASC NULLS LAST']], limit: 60, transaction: t }) : [];
+  return { project, assigneeRole: role, otherTitles: others.map((o) => `${label(o, project)} ${o.title}`) };
+}
+
+/** AI draft of "what to do" for one task. Returned for review; nothing is saved. */
+tasksRouter.post('/:id/ai-draft', requireFeature('ai_assistant'), requirePermission('tasks:edit'), validate(idParam), asyncHandler(async (req, res) => {
+  const { k, ctx } = await req.tx(async (t) => {
+    const { k: task, ab } = await loadTask(req, t);
+    if (!ab.canManage) throw Forbidden('Only the person who assigned this task or a manager can rewrite its details', 'NOT_TASK_MANAGER');
+    return { k: task, ctx: await aiContext(t, task) };
+  });
+  const draft = await draftTaskDetails({ ...ctx, task: { key: label(k), title: k.title, description: k.description } });
+  return ok(res, draft);
+}));
+
 const patchBody = z.object({
   title: z.string().trim().min(2).max(200).optional(),
   description: z.string().trim().max(10_000).optional().nullable(),
@@ -536,6 +578,34 @@ projectsRouter.get('/', requirePermission('projects:view'), validate({ query: z.
   });
   return ok(res, out);
 }));
+/**
+ * AI drafts for a project's tasks whose details are empty or very short (up to 8 per call, in project order).
+ * Returned for review; nothing is saved. Pass skip to continue after the first batch.
+ */
+projectsRouter.post('/:id/ai-drafts', requireFeature('ai_assistant'), requirePermission('projects:edit'), validate({ ...idParam, body: z.object({ skip: z.array(z.string().uuid()).max(500).default([]) }).strict() }), asyncHandler(async (req, res) => {
+  const { tasks, ctxs, left } = await req.tx(async (t) => {
+    const p = await app.Project.findOne({ where: { id: req.params.id, deletedAt: null }, transaction: t });
+    if (!p) throw NotFound('Project');
+    const thin = (await app.Task.findAll({ where: { projectId: p.id, deletedAt: null, status: ['TODO', 'IN_PROGRESS', 'BLOCKED'], ...(req.body.skip.length ? { id: { [Op.notIn]: req.body.skip } } : {}) }, include: [{ model: app.Project, as: 'project', attributes: ['id', 'code'] }], order: [['seq', 'ASC NULLS LAST'], ['number', 'ASC']], transaction: t }))
+      .filter((k) => (k.description ?? '').replace(/\s+/g, ' ').trim().length < 80);
+    const batch = thin.slice(0, 8);
+    const c = []; for (const k of batch) c.push(await aiContext(t, k));
+    return { tasks: batch, ctxs: c, left: thin.length - batch.length };
+  });
+  const drafts = [];
+  for (let i = 0; i < tasks.length; i += 1) {
+    const k = tasks[i];
+    try {
+      drafts.push({ taskId: k.id, key: label(k), title: k.title, current: k.description, ...(await draftTaskDetails({ ...ctxs[i], task: { key: label(k), title: k.title, description: k.description } })) });
+    } catch (err) {
+      if (err.status === 503) throw err;
+      drafts.push({ taskId: k.id, key: label(k), title: k.title, current: k.description, error: err.message });
+      if (err.status === 429) break;
+    }
+  }
+  return ok(res, { drafts, left });
+}));
+
 /** Progress, burn-down, speed and expected finish for one project. */
 projectsRouter.get('/:id/health', requirePermission('projects:view'), validate(idParam), asyncHandler(async (req, res) => {
   const out = await req.tx(async (t) => {

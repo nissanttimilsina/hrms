@@ -9,7 +9,7 @@ import { asyncHandler, ok } from '../../utils/http.js';
 import { AppError, BadRequest, NotFound, Conflict } from '../../utils/errors.js';
 import { env } from '../../config/env.js';
 import { logger } from '../../utils/logger.js';
-import { ghConfigured, signState, readState, installUrl, verifyWebhook } from '../../services/github/client.js';
+import { ghConfigured, signState, readState, installUrl, verifyWebhook, installationCall } from '../../services/github/client.js';
 import { handleWebhook, connectInstallation, syncInstallation } from '../../services/github/sync.js';
 import { employeeIdsInScope, label } from '../../services/work.service.js';
 import { getQueue, QUEUES } from '../../jobs/queues.js';
@@ -236,7 +236,34 @@ export async function githubForTask(t, taskId) {
   const items = await app.GithubItem.findAll({ where: { taskId }, order: [['openedAt', 'DESC']], transaction: t });
   if (!items.length) return [];
   const repos = new Map((await app.GithubRepo.findAll({ where: { repoId: [...new Set(items.map((i) => i.repoId))] }, attributes: ['repoId', 'fullName'], transaction: t })).map((r) => [r.repoId, r.fullName]));
-  return items.map((i) => ({ id: i.id, kind: i.kind, number: i.number, title: i.title, state: i.state, draft: i.draft, url: i.url, repo: repos.get(i.repoId) ?? null, author: i.authorLogin, openedAt: i.openedAt, mergedAt: i.mergedAt, closedAt: i.closedAt, additions: i.additions, deletions: i.deletions }));
+  return items.map((i) => ({
+    id: i.id, kind: i.kind, number: i.number, title: i.title, state: i.state, draft: i.draft, url: i.url, repo: repos.get(i.repoId) ?? null, author: i.authorLogin,
+    openedAt: i.openedAt, mergedAt: i.mergedAt, closedAt: i.closedAt, additions: i.additions, deletions: i.deletions,
+    checksState: i.checksState ?? null, checks: Object.entries(i.checks ?? {}).map(([name, r]) => ({ name, status: r.status, conclusion: r.conclusion, url: r.url })),
+    reviewState: i.reviewState ?? null, reviewedBy: i.reviewedBy ?? null,
+  }));
+}
+
+/**
+ * Approve or ask for changes on a task's pull request from the HRMS. The review is posted on GitHub by the app,
+ * signed with the reviewer's name. Asking for changes also moves the task back to In progress and tells the
+ * assignee. Needs the GitHub App permission "Pull requests: Read and write".
+ */
+export async function reviewPullRequest(t, { task, item, event, body, reviewer }) {
+  if (item.kind !== 'PR' || item.state !== 'OPEN') throw BadRequest('Only an open pull request can be reviewed');
+  const repo = await app.GithubRepo.findOne({ where: { repoId: item.repoId }, transaction: t });
+  if (!repo) throw BadRequest('The repository is no longer connected');
+  const text = [body?.trim(), `Review by ${reviewer} in Lishnu HRMS.`].filter(Boolean).join('\n\n');
+  try {
+    await installationCall(repo.installationId, `/repos/${repo.fullName}/pulls/${item.number}/reviews`, { method: 'POST', body: { event, body: text } });
+  } catch (err) {
+    if (err.status === 403 || err.status === 404) throw BadRequest('GitHub refused the review. In the GitHub App settings, set "Pull requests" to "Read and write", then accept the new permission on the installation.');
+    if (err.status === 422) throw BadRequest(`GitHub could not post the review: ${String(err.message).replace(/^GitHub [A-Z]+ \S+: \d+ /, '')}`);
+    throw new AppError(502, 'GITHUB_UNAVAILABLE', 'GitHub did not answer. Try again in a minute.');
+  }
+  const state = event === 'APPROVE' ? 'approved' : event === 'REQUEST_CHANGES' ? 'changes_requested' : 'commented';
+  await item.update({ reviewState: state === 'commented' && item.reviewState ? item.reviewState : state, reviewedBy: 'lishnu-hrms' }, { transaction: t });
+  return state;
 }
 
 /** Link a PR or issue to a task by its GitHub address (it must be in a connected repository). */

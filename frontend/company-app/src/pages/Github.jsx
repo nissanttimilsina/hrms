@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { GitPullRequest, GitMerge, GitPullRequestClosed, GitPullRequestDraft, CircleDot, CircleCheck, GitCommitHorizontal, Tag, Eye, RefreshCw, Unlink, ExternalLink, Link2, ArrowLeft } from 'lucide-react';
-import { Button, Card, CardBody, CardHeader, DataTable, Skeleton, EmptyState, Field, Input, Select, Checkbox, Badge, ConfirmDialog, Stat, useToast, cn } from '@hrms/shared-ui';
+import { GitPullRequest, GitMerge, GitPullRequestClosed, GitPullRequestDraft, CircleDot, CircleCheck, GitCommitHorizontal, Tag, Eye, RefreshCw, Unlink, ExternalLink, Link2, ArrowLeft, CheckCircle2, XCircle, Loader2, ThumbsUp, MessageSquareWarning } from 'lucide-react';
+import { Button, Card, CardBody, CardHeader, DataTable, Skeleton, EmptyState, Field, Input, Select, Checkbox, Badge, ConfirmDialog, Stat, Dialog, Textarea, useToast, cn } from '@hrms/shared-ui';
 import { api, useAuth, useAction, PageHeader, dt } from '../lib.jsx';
 
 // ------------------------------------------------------------------ shared bits
@@ -287,7 +287,30 @@ export function EngineeringActivity() {
 /** Branch name that links a pull request to the task by itself, e.g. feature/MJ-12-login-page. */
 export const branchName = (task) => `feature/${task.key}-${String(task.title).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)}`.replace(/-$/, '');
 
-export function TaskGithub({ task, canUpdate, onChange }) {
+const CHECKS = {
+  success: { label: 'Checks passed', cls: 'text-success-700', Icon: CheckCircle2 },
+  failure: { label: 'Checks failed', cls: 'text-danger-600', Icon: XCircle },
+  pending: { label: 'Checks running', cls: 'text-warning-700', Icon: Loader2 },
+};
+function ChecksLine({ i }) {
+  const c = CHECKS[i.checksState];
+  if (!c && !i.reviewState) return null;
+  const failed = (i.checks ?? []).filter((x) => ['failure', 'timed_out', 'cancelled', 'action_required', 'error'].includes(x.conclusion));
+  return (
+    <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+      {c && <a href={`${i.url}/checks`} target="_blank" rel="noreferrer" className={cn('inline-flex items-center gap-1 font-medium hover:underline', c.cls)}><c.Icon className={cn('size-3.5', i.checksState === 'pending' && 'animate-spin')} />{c.label}{failed.length ? `: ${failed.map((x) => x.name).join(', ')}` : ''}</a>}
+      {i.reviewState === 'approved' && <span className="inline-flex items-center gap-1 font-medium text-success-700"><ThumbsUp className="size-3.5" />Approved</span>}
+      {i.reviewState === 'changes_requested' && <span className="inline-flex items-center gap-1 font-medium text-warning-700"><MessageSquareWarning className="size-3.5" />Changes requested</span>}
+    </p>
+  );
+}
+
+export function TaskGithub({ task, canUpdate, canManage, onChange }) {
+  const [review, setReview] = useState(null); // { item, event }
+  const [note, setNote] = useState('');
+  const sendReview = useAction(({ item, event, body }) => api.post(`/tasks/${task.id}/github/${item.id}/review`, { event, ...(body && { body }) }), {
+    success: (r) => (r.state === 'approved' ? 'Approved on GitHub' : 'Changes requested on GitHub'), onDone: () => { setReview(null); setNote(''); onChange(); },
+  });
   const [url, setUrl] = useState('');
   const link = useAction((u) => api.post(`/tasks/${task.id}/github`, { url: u }), { success: 'Linked', onDone: () => { setUrl(''); onChange(); } });
   const unlink = useAction((itemId) => api.del(`/tasks/${task.id}/github/${itemId}`), { success: 'Unlinked', onDone: onChange });
@@ -315,6 +338,13 @@ export function TaskGithub({ task, canUpdate, onChange }) {
                 <div className="min-w-0 flex-1">
                   <a href={i.url} target="_blank" rel="noreferrer" className="font-medium text-ink-900 hover:text-brand-700">{i.title} <ExternalLink className="inline size-3 text-ink-400" /></a>
                   <p className="text-xs text-ink-500">{i.repo}#{i.number} · @{i.author}{i.mergedAt ? ` · merged ${dt(i.mergedAt, true)}` : i.closedAt ? ` · closed ${dt(i.closedAt, true)}` : ` · opened ${dt(i.openedAt, true)}`}{i.additions != null ? ` · +${i.additions} −${i.deletions}` : ''}</p>
+                  {i.kind === 'PR' && <ChecksLine i={i} />}
+                  {canManage && i.kind === 'PR' && i.state === 'OPEN' && (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <Button size="sm" variant="secondary" onClick={() => setReview({ item: i, event: 'APPROVE' })}><ThumbsUp className="size-4" />Approve</Button>
+                      <Button size="sm" variant="secondary" onClick={() => setReview({ item: i, event: 'REQUEST_CHANGES' })}><MessageSquareWarning className="size-4" />Ask for changes</Button>
+                    </div>
+                  )}
                 </div>
                 <Badge tone={s.tone}>{s.label}</Badge>
                 {canUpdate && <Button size="sm" variant="ghost" aria-label={`Unlink #${i.number}`} onClick={() => unlink.mutate(i.id)}><Unlink className="size-4" /></Button>}
@@ -331,6 +361,12 @@ export function TaskGithub({ task, canUpdate, onChange }) {
           </form>
         </CardBody>
       )}
+      <Dialog open={!!review} onClose={() => setReview(null)} size="sm"
+        title={review?.event === 'APPROVE' ? `Approve pull request #${review?.item.number}?` : `Ask for changes on #${review?.item.number}`}
+        description={review?.event === 'APPROVE' ? 'Your approval is posted on GitHub with your name. When it is merged, the task moves to Done.' : 'Your comment is posted on GitHub, the task goes back to In progress and the assignee is told.'}
+        footer={<><Button variant="secondary" onClick={() => setReview(null)}>Cancel</Button><Button loading={sendReview.isPending} disabled={review?.event !== 'APPROVE' && !note.trim()} onClick={() => sendReview.mutate({ ...review, body: note.trim() })}>{review?.event === 'APPROVE' ? 'Approve' : 'Send'}</Button></>}>
+        <Field label={review?.event === 'APPROVE' ? 'Comment (optional)' : 'What should change?'} required={review?.event !== 'APPROVE'}><Textarea rows={3} autoFocus value={note} onChange={(e) => setNote(e.target.value)} /></Field>
+      </Dialog>
     </Card>
   );
 }

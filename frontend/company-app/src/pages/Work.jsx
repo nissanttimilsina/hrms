@@ -3,12 +3,12 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ResponsiveContainer, ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, CartesianGrid, Legend } from 'recharts';
 import {
-  AlertTriangle, ArrowLeft, Calendar, CheckCircle2, CircleDot, Clock3, Flag, FolderKanban, GitPullRequest, LayoutGrid, List, MessageSquare, Plus, Send, Star, Trash2, X,
+  AlertTriangle, ArrowLeft, Calendar, Sparkles, CheckCircle2, CircleDot, Clock3, Flag, FolderKanban, GitPullRequest, LayoutGrid, List, MessageSquare, Plus, Send, Star, Trash2, X,
 } from 'lucide-react';
 import { Button, Card, CardBody, CardHeader, DataTable, Skeleton, EmptyState, Field, Input, Select, Textarea, Badge, Checkbox, Dialog, ConfirmDialog, useToast, cn } from '@hrms/shared-ui';
 import { api, useAuth, useList, useAction, FormDialog, PageHeader, dt, hours, timeOf, todayKtm, addDays } from '../lib.jsx';
 import { TaskGithub } from './Github.jsx';
-import { TaskChecklist, TaskDependencies, TimerButton, spent } from './TaskExtras.jsx';
+import { TaskChecklist, TaskDependencies, TimerButton, spent, AiDraftDialog } from './TaskExtras.jsx';
 
 // =========================================================================== shared bits
 export const STATUS = {
@@ -312,6 +312,7 @@ export function TaskDetail() {
   const toast = useToast();
   const { data: t, isPending, error } = useQuery({ queryKey: ['task', id], queryFn: () => api.get(`/tasks/${id}`), refetchInterval: 30_000 }); // picks up GitHub changes on its own
   const [editing, setEditing] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const [del, setDel] = useState(false);
   const [comment, setComment] = useState('');
   const [prompt, setPrompt] = useState(null); // { status, title, label, required }
@@ -383,7 +384,7 @@ export function TaskDetail() {
             </Card>
           )}
 
-          {a.feature('api_integrations') && <TaskGithub task={t} canUpdate={ab.canUpdate} onChange={refresh} />}
+          {a.feature('api_integrations') && <TaskGithub task={t} canUpdate={ab.canUpdate} canManage={ab.canManage} onChange={refresh} />}
 
           <Card>
             <CardHeader title="Activity" description={`${t.activity.length} update${t.activity.length === 1 ? '' : 's'}`} />
@@ -431,6 +432,7 @@ export function TaskDetail() {
               <p className="text-xs text-ink-400">Created {dt(t.createdAt, true)}</p>
             </CardBody>
           </Card>
+          {ab.canManage && a.feature('ai_assistant') && <Button variant="secondary" className="w-full" onClick={() => setAiOpen(true)}><Sparkles className="size-4" />{t.description ? 'Rewrite details with AI' : 'Write details with AI'}</Button>}
           {(ab.canManage || ab.canDelete) && (
             <div className="flex gap-2">
               {ab.canManage && <Button variant="secondary" className="flex-1" onClick={() => setEditing(true)}>Edit task</Button>}
@@ -440,6 +442,7 @@ export function TaskDetail() {
         </aside>
       </div>
       <TaskDialog open={editing} onClose={() => setEditing(false)} task={t} onSaved={refresh} />
+      {ab.canManage && a.feature('ai_assistant') && <AiDraftDialog task={t} open={aiOpen} onClose={() => setAiOpen(false)} onSaved={refresh} />}
       <ConfirmDialog open={del} onCancel={() => setDel(false)} onConfirm={() => remove.mutate()} loading={remove.isPending} destructive confirmLabel="Delete task" title={`Delete ${t.key}?`} description="The task and its activity are removed from lists and reports. Hours already reported stay in the daily reports." />
       <Dialog open={!!prompt} onClose={() => setPrompt(null)} title={prompt?.title} size="sm"
         footer={<><Button variant="secondary" onClick={() => setPrompt(null)}>Cancel</Button><Button loading={patch.isPending} disabled={prompt?.required && !note.trim()} onClick={() => patch.mutate({ status: prompt.status, ...(prompt.status === 'BLOCKED' ? { blockedReason: note.trim() } : {}), ...(note.trim() && { note: note.trim() }) }, { onSuccess: (r) => toast.success(`Moved to ${STATUS[r.status].label.toLowerCase()}`) })}>Save</Button></>}>

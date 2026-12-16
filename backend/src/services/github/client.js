@@ -69,6 +69,12 @@ export async function asInstallation(installationId, path, { maxPages = 5, pick 
   return out;
 }
 
+/** One call as an installation (e.g. POST a review). */
+export async function installationCall(installationId, path, { method = 'GET', body } = {}) {
+  const token = await installationToken(installationId);
+  return (await request(path, { token, method, body })).data;
+}
+
 export function verifyWebhook(raw, signature) {
   const secret = ghConfig().webhookSecret;
   if (!secret || !signature?.startsWith('sha256=') || !Buffer.isBuffer(raw)) return false;

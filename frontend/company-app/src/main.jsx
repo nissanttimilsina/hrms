@@ -27,6 +27,7 @@ import { Tasks, TaskDetail, DailyReport, WorkReports, WorkReportDetail, Performa
 import { Assistant } from './pages/Assistant.jsx';
 import { Today } from './pages/Today.jsx';
 import { ProjectProgress } from './pages/TeamSummary.jsx';
+import { ProjectAiDetails } from './pages/TaskExtras.jsx';
 import { Integrations, ProjectGithub, EngineeringActivity } from './pages/Github.jsx';
 import { Access, Announcements, Billing, Support, SupportTicket, Settings, Audit, MyProfile } from './pages/Admin.jsx';
 import './styles.css';
@@ -222,6 +223,7 @@ function Shell() {
             <Route path="/integrations" element={<Integrations />} />
             <Route path="/projects/:id/github" element={<ProjectGithub />} />
             <Route path="/projects/:id/progress" element={<ProjectProgress />} />
+            <Route path="/projects/:id/ai-details" element={<ProjectAiDetails />} />
             <Route path="/engineering" element={<EngineeringActivity />} />
             <Route path="/audit" element={<Audit />} />
             <Route path="/reports" element={<Reports />} />

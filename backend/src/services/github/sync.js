@@ -15,6 +15,14 @@ import { notifyUsers } from '../hr/notify.js';
 import { notifyUnblocked } from '../task-extras.js';
 import { logger } from '../../utils/logger.js';
 
+/** success when every check passed, failure when any failed, pending while any still runs. */
+export function checksState(checks) {
+  const runs = Object.values(checks ?? {});
+  if (!runs.length) return null;
+  if (runs.some((r) => ['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'error'].includes(r.conclusion))) return 'failure';
+  if (runs.some((r) => r.status !== 'completed')) return 'pending';
+  return 'success';
+}
 const projectOf = (t, task) => (task.projectId ? app.Project.findByPk(task.projectId, { attributes: ['id', 'code'], transaction: t }) : null);
 const lower = (s) => (s ? String(s).toLowerCase() : null);
 const OPEN_TASK = ['TODO', 'IN_PROGRESS', 'BLOCKED', 'IN_REVIEW'];
@@ -44,7 +52,7 @@ function itemValues(kind, g) {
     state: pr && g.merged_at ? 'MERGED' : g.state === 'closed' ? 'CLOSED' : 'OPEN',
     draft: !!g.draft, authorLogin: lower(g.user?.login), assigneeLogins: (g.assignees ?? []).map((a) => lower(a.login)),
     reviewerLogins: (g.requested_reviewers ?? []).map((a) => lower(a.login)), labels: (g.labels ?? []).map((l) => (typeof l === 'string' ? l : l.name)).slice(0, 20),
-    url: g.html_url, headRef: pr ? g.head?.ref ?? null : null, additions: g.additions ?? null, deletions: g.deletions ?? null,
+    url: g.html_url, headRef: pr ? g.head?.ref ?? null : null, ...(pr && g.head?.sha ? { headSha: g.head.sha } : {}), additions: g.additions ?? null, deletions: g.deletions ?? null,
     openedAt: new Date(g.created_at), closedAt: g.closed_at ? new Date(g.closed_at) : null, mergedAt: g.merged_at ? new Date(g.merged_at) : null,
   };
 }
@@ -53,6 +61,8 @@ async function upsertItem(t, tenantId, repo, kind, g) {
   const where = { repoId: String(repo.repoId), kind, number: g.number };
   const found = await app.GithubItem.findOne({ where, transaction: t });
   const values = itemValues(kind, g);
+  // New commits: the old check results no longer apply.
+  if (values.headSha && values.headSha !== found?.headSha) Object.assign(values, { checks: {}, checksState: null });
   if (found) { await found.update(values, { transaction: t }); return found; }
   return app.GithubItem.create({ tenantId, ...where, ...values }, { transaction: t });
 }
@@ -147,9 +157,30 @@ export async function handleWebhook({ name, payload, deliveryId }) {
       }
       return { ok: name, linked: !!task };
     }
+    if (name === 'check_run' || name === 'status') {
+      const sha = name === 'status' ? payload.sha : payload.check_run?.head_sha;
+      const run = name === 'status'
+        ? { name: payload.context, status: payload.state === 'pending' ? 'in_progress' : 'completed', conclusion: payload.state === 'pending' ? null : payload.state === 'success' ? 'success' : 'failure', url: payload.target_url ?? null }
+        : { name: payload.check_run.name, status: payload.check_run.status, conclusion: payload.check_run.conclusion, url: payload.check_run.html_url ?? null };
+      if (!sha || !run.name) return { ignored: name };
+      const items = await app.GithubItem.findAll({ where: { repoId: String(repo.repoId), kind: 'PR', headSha: sha }, transaction: t });
+      for (const item of items) {
+        const checks = { ...(item.checks ?? {}), [run.name.slice(0, 100)]: run };
+        await item.update({ checks, checksState: checksState(checks) }, { transaction: t });
+      }
+      return { ok: name, items: items.length };
+    }
     if (name === 'pull_request_review' && payload.action === 'submitted') {
       const g = payload.pull_request; const rv = payload.review;
-      await upsertItem(t, tenantId, repo, 'PR', g);
+      const item = await upsertItem(t, tenantId, repo, 'PR', g);
+      const state = String(rv.state ?? '').toLowerCase();
+      if (['approved', 'changes_requested', 'commented'].includes(state) && !(state === 'commented' && item.reviewState)) await item.update({ reviewState: state, reviewedBy: lower(rv.user?.login) }, { transaction: t });
+      const task = item.taskId ? await app.Task.findOne({ where: { id: item.taskId, deletedAt: null }, transaction: t }) : null;
+      if (task && state === 'changes_requested' && task.status === 'IN_REVIEW') {
+        await setStatus(t, task, 'IN_PROGRESS', `changes requested on pull request #${g.number}${rv.user?.login ? ` by ${rv.user.login}` : ''}`);
+        const uid = (await app.User.findOne({ where: { employeeId: task.assigneeId }, attributes: ['id'], transaction: t }))?.id;
+        await notifyUsers(t, [uid], { type: 'task.changes', title: `Changes requested: ${label(task, await projectOf(t, task))} ${task.title}`.slice(0, 200), body: rv.body ? String(rv.body).slice(0, 1000) : `See pull request #${g.number}.`, link: `/tasks/${task.id}`, email: true });
+      }
       await event(t, tenantId, { ...base, kind: 'REVIEW', actor: rv.user?.login, number: g.number, title: `${rv.state?.toLowerCase().replace('_', ' ') ?? 'reviewed'}: ${g.title}`, url: rv.html_url ?? g.html_url, at: rv.submitted_at ?? new Date().toISOString(), key: `review:${rv.id}` });
       return { ok: name };
     }
