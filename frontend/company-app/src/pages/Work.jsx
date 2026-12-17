@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ResponsiveContainer, ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, CartesianGrid, Legend } from 'recharts';
 import {
   AlertTriangle, ArrowLeft, Calendar, Sparkles, CheckCircle2, CircleDot, Clock3, Flag, FolderKanban, GitPullRequest, LayoutGrid, List, MessageSquare, Plus, Send, Star, Trash2, X,
@@ -509,7 +509,7 @@ export function DailyReport() {
                 <p className="font-semibold text-ink-900">{r.status === 'APPROVED' ? 'Reviewed and approved' : r.status === 'CHANGES_REQUESTED' ? 'Your manager asked for changes' : 'Submitted, waiting for review'}</p>
                 {r.rating && <Stars value={r.rating} />}
               </div>
-              {r.feedback && <p className="mt-2 whitespace-pre-wrap text-sm text-ink-700"><span className="font-medium">{r.reviewer?.name ?? 'Manager'}:</span> {r.feedback}</p>}
+              {r.feedback && <p className="mt-2 whitespace-pre-wrap text-sm text-ink-700"><span className="font-medium">{r.reviewer?.name ?? (r.feedback.includes('Reviewed by AI') ? 'AI reviewer' : 'Manager')}:</span> {r.feedback}</p>}
               {r.status === 'SUBMITTED' && <p className="mt-1 text-sm text-ink-700">Submitted {dt(r.submittedAt, true)}. You can change it only if your manager asks for changes.</p>}
             </div>
           )}
@@ -595,6 +595,37 @@ export function DailyReport() {
 
 // =========================================================================== review queue (managers)
 const RTABS = [['SUBMITTED', 'Awaiting review'], ['CHANGES_REQUESTED', 'Changes requested'], ['APPROVED', 'Approved'], ['ALL', 'All']];
+/** Company switch: the AI reviews submitted daily reports and gives stars and feedback. */
+function AiReportReview({ onDone }) {
+  const a = useAuth();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const can = a.can('work_reports:approve');
+  const { data } = useQuery({ queryKey: ['ai-report-review'], queryFn: () => api.get('/work-reports/ai-review'), enabled: can, retry: false });
+  const set = useMutation({ mutationFn: (enabled) => api.put('/work-reports/ai-review', { enabled }), onSuccess: () => qc.invalidateQueries({ queryKey: ['ai-report-review'] }), onError: (e) => toast.error('Could not change it', e.message) });
+  const run = useMutation({
+    mutationFn: () => api.post('/work-reports/ai-review/run'),
+    onSuccess: (r) => { qc.invalidateQueries(); onDone?.(); toast.success(r.reviewed ? `${r.reviewed} report${r.reviewed === 1 ? '' : 's'} reviewed` : 'No report was waiting', r.waiting ? `${r.waiting} could not be reviewed now; they are tried again in a few minutes.` : undefined); },
+    onError: (e) => toast.error('Could not review', e.message),
+  });
+  if (!can || !data) return null;
+  return (
+    <Card className="mb-5">
+      <CardBody className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center">
+        <span className="grid size-10 shrink-0 place-items-center rounded-full bg-brand-50 text-brand-700"><Sparkles className="size-5" /></span>
+        <div className="min-w-0 flex-1">
+          <p className="font-semibold text-ink-900">AI reviews daily reports</p>
+          <p className="text-sm text-ink-500">{!data.ai ? 'Needs the AI key on the server.' : data.enabled ? `On. A few minutes after a report is submitted, the AI compares it with the day's tasks, timer and hours, gives 1 to 5 stars and feedback. You can still change the stars.${data.waiting ? ` ${data.waiting} waiting now.` : ''}` : 'Off. Turn it on to have every submitted report rated with stars and feedback automatically.'}</p>
+        </div>
+        <div className="flex shrink-0 items-center gap-3">
+          {data.enabled && data.ai && <Button size="sm" variant="secondary" loading={run.isPending} onClick={() => run.mutate()}>Review now</Button>}
+          <Button size="sm" variant={data.enabled ? 'secondary' : 'primary'} disabled={!data.ai} loading={set.isPending} onClick={() => set.mutate(!data.enabled)}>{data.enabled ? 'Turn off' : 'Turn on'}</Button>
+        </div>
+      </CardBody>
+    </Card>
+  );
+}
+
 export function WorkReports() {
   const nav = useNavigate();
   const [range, setRange] = useState({ from: addDays(todayKtm(), -30), to: todayKtm() });
@@ -603,16 +634,17 @@ export function WorkReports() {
   return (
     <>
       <PageHeader title="Work reports" description="Review your team's daily reports, rate them and leave feedback." />
+      <AiReportReview onDone={() => list.refetch?.()} />
       <div className="grid grid-cols-1 [&>*]:min-w-0 gap-5 lg:grid-cols-[1fr_17rem]">
         <div>
           <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
-            <div className="flex gap-1 overflow-x-auto border-b border-line" role="tablist">
+            <div className="flex max-w-full gap-1 overflow-x-auto border-b border-line" role="tablist">
               {RTABS.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={list.params.status === k} onClick={() => list.set({ status: k })} className={cn('-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium', list.params.status === k ? 'border-brand-600 text-brand-700' : 'border-transparent text-ink-500 hover:text-ink-900')}>{l}</button>)}
             </div>
-            <div className="flex items-center gap-2">
-              <Input type="date" className="w-64" value={range.from} max={range.to} onChange={(e) => { const v = { ...range, from: e.target.value }; setRange(v); list.set(v); }} aria-label="From" />
+            <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto">
+              <Input type="date" className="min-w-0 flex-1 sm:w-64 sm:flex-none" value={range.from} max={range.to} onChange={(e) => { const v = { ...range, from: e.target.value }; setRange(v); list.set(v); }} aria-label="From" />
               <span className="text-ink-400">to</span>
-              <Input type="date" className="w-64" value={range.to} max={todayKtm()} onChange={(e) => { const v = { ...range, to: e.target.value }; setRange(v); list.set(v); }} aria-label="To" />
+              <Input type="date" className="min-w-0 flex-1 sm:w-64 sm:flex-none" value={range.to} max={todayKtm()} onChange={(e) => { const v = { ...range, to: e.target.value }; setRange(v); list.set(v); }} aria-label="To" />
             </div>
           </div>
           {list.loading ? <Skeleton className="h-64" /> : !list.rows.length ? (
@@ -727,7 +759,7 @@ export function WorkReportDetail() {
               </CardBody>
             </Card>
           ) : (r.rating || r.feedback) && (
-            <Card><CardHeader title="Review" /><CardBody className="space-y-2 text-sm">{r.rating && <Stars value={r.rating} />}{r.feedback && <p className="whitespace-pre-wrap">{r.feedback}</p>}<p className="text-xs text-ink-500">{r.reviewer?.name} · {dt(r.reviewedAt, true)}</p></CardBody></Card>
+            <Card><CardHeader title="Review" /><CardBody className="space-y-2 text-sm">{r.rating && <Stars value={r.rating} />}{r.feedback && <p className="whitespace-pre-wrap">{r.feedback}</p>}<p className="text-xs text-ink-500">{r.reviewer?.name ?? (r.feedback?.includes('Reviewed by AI') ? 'AI reviewer' : '')} · {dt(r.reviewedAt, true)}</p></CardBody></Card>
           )}
           <Card>
             <CardHeader title="That day" />

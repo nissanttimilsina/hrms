@@ -17,6 +17,7 @@ import { NotFound, Forbidden, BadRequest, Conflict } from '../../utils/errors.js
 import { githubForTask, linkByUrl, reviewPullRequest } from '../github/github.routes.js';
 import { draftTaskDetails } from '../../services/ai/task-writer.js';
 import { reviewWaiting } from '../../services/ai/auto-review.js';
+import { SETTING as AI_REPORT_SETTING, aiReportReviewOn, reviewWaitingReports } from '../../services/ai/report-review.js';
 import { aiConfig } from '../../services/ai/assistant.js';
 import { dayPlan } from '../../services/work-plan.js';
 import { teamSummary, projectHealth } from '../../services/work-summary.js';
@@ -691,6 +692,30 @@ workReportsRouter.get('/mine', requirePermission('work_reports:create'), validat
       tasks: tasks.map((k) => presentTask(k)), attendance: att,
       recent: recent.map((x) => ({ id: x.id, date: x.reportDate, status: x.status, rating: x.rating, feedback: x.feedback, hours: Number(x.hours) })),
     };
+  });
+  return ok(res, out);
+}));
+
+/** AI review of daily reports: on/off for the company. */
+workReportsRouter.get('/ai-review', requirePermission('work_reports:approve'), asyncHandler(async (req, res) => {
+  const out = await req.tx(async (t) => ({ enabled: await aiReportReviewOn(t), ai: !!aiConfig().apiKey, waiting: await app.WorkReport.count({ where: { status: 'SUBMITTED' }, transaction: t }) }));
+  return ok(res, out);
+}));
+workReportsRouter.put('/ai-review', requirePermission('work_reports:approve'), validate({ body: z.object({ enabled: z.boolean() }).strict() }), asyncHandler(async (req, res) => {
+  const out = await req.tx(async (t) => {
+    const [row] = await app.TenantSetting.findOrCreate({ where: { key: AI_REPORT_SETTING }, defaults: { tenantId: req.auth.tenantId, value: { enabled: req.body.enabled } }, transaction: t });
+    await row.update({ value: { enabled: req.body.enabled } }, { transaction: t });
+    await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'work_report.ai_review_setting', entityType: 'tenant_setting', entityId: row.id, after: { enabled: req.body.enabled }, req });
+    return { enabled: req.body.enabled, ai: !!aiConfig().apiKey };
+  });
+  return ok(res, out);
+}));
+/** Review the waiting reports now (up to 15). */
+workReportsRouter.post('/ai-review/run', requirePermission('work_reports:approve'), asyncHandler(async (req, res) => {
+  if (!aiConfig().apiKey) throw BadRequest('The AI is not set up on this server yet. Add an AI key first.');
+  const out = await req.tx(async (t) => {
+    if (!(await aiReportReviewOn(t))) throw BadRequest('Turn on AI review of daily reports first');
+    return reviewWaitingReports(t, { tz: req.auth.ctx.tenant.timezone, force: true });
   });
   return ok(res, out);
 }));
