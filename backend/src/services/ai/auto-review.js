@@ -87,7 +87,9 @@ async function evidence(t, task, pr) {
   };
 }
 
+let aiCalls = 0;
 async function askAi(text, fetchImpl) {
+  aiCalls += 1;
   const res = await aiChat({ temperature: 0.1, max_tokens: 2000, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: text }] }, { fetchImpl });
   if (!res.ok) throw Object.assign(new Error(`AI ${res.status}`), { retry: true });
   const raw = (await res.json()).choices?.[0]?.message?.content ?? '';
@@ -193,10 +195,13 @@ export async function sendFinishedForReview(t, projectIds) {
     // Sent back by the review: wait until the person works on it again before sending it in again,
     // unless it was sent back under the older, stricter rules - then check it once more.
     let recheck = null;
-    if (!mergedWhy && k.aiReviewedAt && !(await app.TaskActivity.count({ where: { taskId: k.id, authorId: { [Op.ne]: null }, createdAt: { [Op.gt]: k.aiReviewedAt } }, transaction: t }))) {
-      const last = await app.TaskActivity.findOne({ where: { taskId: k.id, authorId: null, body: { [Op.like]: 'AI review%' } }, order: [['createdAt', 'DESC']], transaction: t });
-      if (!last || last.toValue?.rules === RULES || !last.body.startsWith('AI review: not done yet')) continue;
-      recheck = 'it is checked again with the updated review rules';
+    if (!mergedWhy && k.aiReviewedAt) {
+      // The last status change decides: if the old strict review moved it to To do and nobody moved it since,
+      // undo that (comments or ticks in between do not matter).
+      const lastStatus = await app.TaskActivity.findOne({ where: { taskId: k.id, kind: 'STATUS' }, order: [['createdAt', 'DESC']], transaction: t });
+      const oldSendBack = lastStatus && lastStatus.authorId === null && lastStatus.body?.startsWith('AI review: not done yet') && lastStatus.toValue?.rules !== RULES;
+      if (oldSendBack) recheck = 'it is checked again with the updated review rules';
+      else if (!(await app.TaskActivity.count({ where: { taskId: k.id, authorId: { [Op.ne]: null }, createdAt: { [Op.gt]: k.aiReviewedAt } }, transaction: t }))) continue;
     }
     let why = mergedWhy ?? recheck;
     if (why) { /* merged */ } else if (k.progress >= 100) why = 'progress is 100%';
@@ -220,11 +225,10 @@ export async function reviewWaiting(t, { projectId = null, now = new Date(), for
   const sent = await sendFinishedForReview(t, projects.map((p) => p.id));
   const tasks = await app.Task.findAll({ where: { deletedAt: null, status: 'IN_REVIEW', projectId: projects.map((p) => p.id) }, include: [{ model: app.Project, as: 'project', attributes: ['id', 'code'] }], order: [['reviewRequestedAt', 'ASC NULLS FIRST']], limit: 200, transaction: t });
   const out = { approved: 0, changes: 0, waiting: 0, sent, results: [] };
-  let aiCalls = 0;
+  const start = aiCalls;
   for (const k of tasks) {
-    if (aiCalls >= limit) { out.waiting += 1; continue; }
+    if (aiCalls - start >= limit) { out.waiting += 1; continue; }
     const r = await reviewTask(t, k, { now, force, fetchImpl });
-    if (r === 'approved' || r === 'changes') aiCalls += aiConfig().apiKey ? 1 : 0;
     if (r === 'approved') out.approved += 1; else if (r === 'changes') out.changes += 1; else if (r === 'waiting') out.waiting += 1;
     if (r !== 'skipped') out.results.push({ id: k.id, key: label(k), title: k.title, result: r });
   }
@@ -243,16 +247,16 @@ export async function autoReviews(now = new Date()) {
         const projects = await app.Project.findAll({ where: { deletedAt: null, autoReview: true }, attributes: ['id'], transaction: t });
         if (!projects.length) return [];
         await sendFinishedForReview(t, projects.map((p) => p.id));
-        return (await app.Task.findAll({ where: { deletedAt: null, status: 'IN_REVIEW', projectId: projects.map((p) => p.id) }, attributes: ['id'], order: [['reviewRequestedAt', 'ASC NULLS FIRST']], limit: PER_RUN * 3, transaction: t })).map((k) => k.id);
+        return (await app.Task.findAll({ where: { deletedAt: null, status: 'IN_REVIEW', projectId: projects.map((p) => p.id) }, attributes: ['id'], order: [['reviewRequestedAt', 'ASC NULLS FIRST']], limit: 300, transaction: t })).map((k) => k.id);
       });
-      let calls = 0;
+      const start = aiCalls;
       for (const taskId of ids) {
-        if (calls >= PER_RUN) break;
+        if (aiCalls - start >= PER_RUN) break;
         const r = await withTenant(id, async (t) => {
           const k = await app.Task.findOne({ where: { id: taskId, deletedAt: null }, transaction: t });
           return k ? reviewTask(t, k, { now }) : 'skipped';
         });
-        if (r === 'approved') { approved += 1; calls += 1; } else if (r === 'changes') { changes += 1; calls += 1; }
+        if (r === 'approved') approved += 1; else if (r === 'changes') changes += 1;
       }
     } catch (err) { logger.error({ err, tenantId: id }, 'auto review failed'); }
   }

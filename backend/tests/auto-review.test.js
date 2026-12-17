@@ -121,6 +121,8 @@ describe('Automatic review', () => {
       await app.Task.update({ status: 'TODO', aiReviewedAt: new Date(Date.now() + 1000) }, { where: { id: k.id }, transaction: t });
       await app.TaskActivity.create({ tenantId, taskId: k.id, authorId: null, kind: 'STATUS', body: 'AI review: not done yet, back to To do. No pull request.', fromValue: { status: 'IN_REVIEW' }, toValue: { status: 'TODO', progress: 0 } }, { transaction: t });
     });
+    // Someone commented after it was sent back: it is still put right.
+    assert.equal((await owner.post(`/tasks/${k.id}/comments`).send({ body: 'This was finished yesterday' })).status, 201);
     const r = (await owner.post(`/projects/${project.id}/review-now`)).body.data;
     assert.ok(r.sent >= 1);
     const t2 = await get('Vendor decision');
