@@ -23,15 +23,19 @@ import { installationCall } from '../github/client.js';
 import { getTenantContext, evaluateAccess } from '../subscription.service.js';
 import { logger } from '../../utils/logger.js';
 
-const SETTLE_MS = 2 * 60_000;        // give a just-submitted task a moment (notes, last commits) before reviewing
+const SETTLE_MS = 2 * 60_000;
+// Version of the review rules. Tasks sent back under older (stricter) rules and not touched since are checked again.
+const RULES = 2;        // give a just-submitted task a moment (notes, last commits) before reviewing
 const PER_RUN = 10;                  // AI calls per tenant per run (free AI limits)
 
-const SYSTEM = `You review finished work for a small software company. Decide if the task is done.
+const SYSTEM = `You are a quick, fair reviewer for a small software company. The person who did the task says it is
+finished. Approve it unless the evidence clearly shows it is NOT finished.
 Return JSON only: {"decision": "approve" | "changes", "reason": string, "missing": string[]}.
-Approve when the evidence reasonably shows the task's goal and its "Done when" are met. Planning, research or
-document tasks are done when the notes show the decision or document was produced. Do not demand things the task
-did not ask for. Ask for changes only for something concrete that is missing or wrong, and list it in "missing"
-as short actions. "reason": one or two plain sentences.`;
+Approve by default. A missing pull request, an unmerged pull request, a missing link or thin notes are NOT reasons
+to send it back on their own: teams often keep code, documents and decisions outside the system.
+Choose "changes" only when the notes or the changed files show concrete, unfinished work (for example the notes
+say something is still left, or the code clearly does not do what the task asks). Then list each missing item in
+"missing" as a short action. "reason": one or two plain sentences.`;
 
 async function activity(t, task, kind, body, from = null, to = null) {
   await app.TaskActivity.create({ tenantId: task.tenantId, taskId: task.id, authorId: null, kind, body: body.slice(0, 4000), fromValue: from, toValue: to }, { transaction: t });
@@ -95,7 +99,7 @@ async function askAi(text, fetchImpl) {
 async function approve(t, task, project, why) {
   const from = { status: task.status, progress: task.progress };
   await task.update({ status: 'DONE', progress: 100, completedAt: task.completedAt ?? new Date(), aiReviewedAt: new Date() }, { transaction: t });
-  await activity(t, task, 'STATUS', `AI review: approved. ${why}`, from, { status: 'DONE', progress: 100 });
+  await activity(t, task, 'STATUS', `AI review: approved. ${why}`, from, { status: 'DONE', progress: 100, rules: RULES });
   await notifyUnblocked(t, task);
   const uid = await userIdForEmployee(t, task.assigneeId);
   await notifyUsers(t, [uid], { type: 'task.approved', title: `Approved: ${label(task, project)} ${task.title}`.slice(0, 200), body: why, link: `/tasks/${task.id}` });
@@ -111,7 +115,7 @@ async function sendBack(t, task, project, why, missing = []) {
   const running = await app.TaskTimeEntry.findOne({ where: { taskId: task.id, endedAt: null }, transaction: t });
   if (running) await stopTimer(t, running.employeeId);
   await task.update({ status: 'TODO', completedAt: null, progress: Math.min(task.progress, 90), aiReviewedAt: new Date() }, { transaction: t });
-  await activity(t, task, 'STATUS', body, from, { status: 'TODO', progress: task.progress });
+  await activity(t, task, 'STATUS', body, from, { status: 'TODO', progress: task.progress, rules: RULES });
   const uid = await userIdForEmployee(t, task.assigneeId);
   await notifyUsers(t, [uid], { type: 'task.changes', title: `Changes needed: ${label(task, project)} ${task.title}`.slice(0, 200), body: body.replace(/^AI review: not done yet, back to To do\. /, ''), link: `/tasks/${task.id}`, email: true, cta: 'Open the task' });
   return 'changes';
@@ -148,6 +152,10 @@ export async function reviewTask(t, task, { now = new Date(), force = false, fet
   const age = now - asked;
   if (openPr?.checksState === 'pending' && age < 2 * 3600_000) return 'waiting'; // checks still running; decide anyway after 2 hours
 
+  // Sent back before and finished again: approve, so a task never goes round in circles.
+  const before = await app.TaskActivity.count({ where: { taskId: task.id, authorId: null, body: { [Op.like]: 'AI review: not done yet%' } }, transaction: t });
+  if (before > 0) return approve(t, task, project, 'Finished again after the earlier review, so it is approved.');
+
   if (aiConfig().apiKey) {
     const ev = await evidence(t, task, pr);
     let verdict;
@@ -182,9 +190,15 @@ export async function sendFinishedForReview(t, projectIds) {
     const prs = await app.GithubItem.findAll({ where: { taskId: k.id, kind: 'PR' }, attributes: ['number', 'state'], transaction: t });
     const merged = prs.find((i) => i.state === 'MERGED');
     const mergedWhy = merged && !prs.some((i) => i.state === 'OPEN') ? `pull request #${merged.number} is merged` : null;
-    // Sent back by the review: wait until the person works on it again before sending it in again.
-    if (!mergedWhy && k.aiReviewedAt && !(await app.TaskActivity.count({ where: { taskId: k.id, authorId: { [Op.ne]: null }, createdAt: { [Op.gt]: k.aiReviewedAt } }, transaction: t }))) continue;
-    let why = mergedWhy;
+    // Sent back by the review: wait until the person works on it again before sending it in again,
+    // unless it was sent back under the older, stricter rules - then check it once more.
+    let recheck = null;
+    if (!mergedWhy && k.aiReviewedAt && !(await app.TaskActivity.count({ where: { taskId: k.id, authorId: { [Op.ne]: null }, createdAt: { [Op.gt]: k.aiReviewedAt } }, transaction: t }))) {
+      const last = await app.TaskActivity.findOne({ where: { taskId: k.id, authorId: null, body: { [Op.like]: 'AI review%' } }, order: [['createdAt', 'DESC']], transaction: t });
+      if (!last || last.toValue?.rules === RULES || !last.body.startsWith('AI review: not done yet')) continue;
+      recheck = 'it is checked again with the updated review rules';
+    }
+    let why = mergedWhy ?? recheck;
     if (why) { /* merged */ } else if (k.progress >= 100) why = 'progress is 100%';
     else {
       const steps = await app.TaskChecklistItem.findAll({ where: { taskId: k.id }, attributes: ['done'], transaction: t });

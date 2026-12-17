@@ -114,6 +114,23 @@ describe('Automatic review', () => {
     assert.match(t2.activity.find((x) => x.body?.startsWith('AI review: approved')).body, /Pull request #21 is merged/);
   });
 
+  it('tasks sent back under the old strict rules are checked again and approved; nothing goes round in circles', async () => {
+    const k = await task('Vendor decision');
+    // As the old reviewer left it: back in To do, untouched since.
+    await withTenant(tenantId, async (t) => {
+      await app.Task.update({ status: 'TODO', aiReviewedAt: new Date(Date.now() + 1000) }, { where: { id: k.id }, transaction: t });
+      await app.TaskActivity.create({ tenantId, taskId: k.id, authorId: null, kind: 'STATUS', body: 'AI review: not done yet, back to To do. No pull request.', fromValue: { status: 'IN_REVIEW' }, toValue: { status: 'TODO', progress: 0 } }, { transaction: t });
+    });
+    const r = (await owner.post(`/projects/${project.id}/review-now`)).body.data;
+    assert.ok(r.sent >= 1);
+    const t2 = await get('Vendor decision');
+    assert.equal(t2.status, 'DONE');
+    assert.match(t2.activity.find((x) => x.body?.startsWith('AI review: approved')).body, /Finished again after the earlier review/);
+    // A task sent back under the current rules is left alone until the person works on it.
+    const again = (await owner.post(`/projects/${project.id}/review-now`)).body.data;
+    assert.equal(again.sent, 0);
+  });
+
   it('without AI: unticked steps send it back to To do listing them', async () => {
     delete process.env.AI_API_KEY;
     const k = await task('Photo upload');
