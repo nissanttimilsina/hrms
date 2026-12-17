@@ -13,8 +13,58 @@ import { logger } from '../../utils/logger.js';
 export const aiConfig = () => ({
   apiKey: process.env.AI_API_KEY || '',
   baseUrl: (process.env.AI_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/$/, ''),
-  model: process.env.AI_MODEL || 'llama-3.3-70b-versatile',
+  model: process.env.AI_MODEL || 'openai/gpt-oss-120b',
 });
+
+/*
+ * Providers retire models (Groq shut down llama-3.3-70b-versatile on 16 Aug 2026). When the configured model is
+ * gone, ask the provider which models it has, switch to the best available one for the life of the process and
+ * log it, so the AI keeps working until AI_MODEL is updated.
+ */
+const PREFERRED = ['openai/gpt-oss-120b', 'qwen/qwen3.6-27b', 'openai/gpt-oss-20b', 'meta-llama/llama-4-maverick-17b-128e-instruct'];
+const NOT_CHAT = /whisper|tts|guard|embed|orpheus|playai|distil|speech|vision-only|compound/i;
+let liveModel = null;
+export const resetLiveModel = () => { liveModel = null; };
+
+async function pickModel(cfg, fetchImpl, failed) {
+  try {
+    const res = await fetchImpl(`${cfg.baseUrl}/models`, { headers: { authorization: `Bearer ${cfg.apiKey}` }, signal: AbortSignal.timeout(15_000) });
+    if (!res.ok) return null;
+    const ids = ((await res.json()).data ?? []).map((m) => m.id).filter((id) => id && id !== failed && !NOT_CHAT.test(id));
+    return PREFERRED.find((id) => ids.includes(id)) ?? ids[0] ?? null;
+  } catch { return null; }
+}
+
+/** Extra settings some model families need (gpt-oss reasons first: keep that short so the answer fits). */
+const tune = (model, payload) => (/gpt-oss/.test(model) ? { reasoning_effort: 'low', ...payload } : payload);
+
+/**
+ * POST /chat/completions with the configured model, falling back to an available model if the provider says the
+ * model does not exist. Returns the fetch Response (or a Response-like object for a failure already read).
+ */
+export async function aiChat(payload, { fetchImpl = fetch, timeout = 45_000 } = {}) {
+  const cfg = aiConfig();
+  const call = (model) => fetchImpl(`${cfg.baseUrl}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
+    body: JSON.stringify({ ...tune(model, payload), model }),
+    signal: AbortSignal.timeout(timeout),
+  });
+  const model = liveModel ?? cfg.model;
+  const res = await call(model);
+  if (res.ok || ![400, 404].includes(res.status)) return res;
+  const text = await res.text().catch(() => '');
+  if (res.status === 404 || /model.*(not.?found|decommission|does not exist|not supported)/i.test(text)) {
+    const next = await pickModel(cfg, fetchImpl, model);
+    if (next) {
+      logger.warn({ from: model, to: next }, 'AI model not available; switched. Set AI_MODEL to keep this choice.');
+      liveModel = next;
+      return call(next);
+    }
+  }
+  logger.warn({ status: res.status, body: text.slice(0, 300), model }, 'AI provider error');
+  return { ok: false, status: res.status, text: async () => text, json: async () => JSON.parse(text || '{}') };
+}
 
 const DATE = { type: 'string', description: 'AD date YYYY-MM-DD' };
 const fn = (name, description, properties = {}, required = []) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
@@ -121,16 +171,10 @@ function systemPrompt({ name, companyName, roles, tz }) {
  * Run one assistant turn. history: [{ role: 'user'|'assistant', content }]. Returns { answer, used: [toolNames] }.
  */
 export async function ask({ history, callApi, who, fetchImpl = fetch }) {
-  const cfg = aiConfig();
   const messages = [{ role: 'system', content: systemPrompt(who) }, ...history.slice(-12)];
   const used = [];
   for (let round = 0; round < 6; round += 1) {
-    const res = await fetchImpl(`${cfg.baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
-      body: JSON.stringify({ model: cfg.model, messages, tools: Object.values(TOOLS).map((t) => t.def), tool_choice: 'auto', temperature: 0.2, max_tokens: 1200 }),
-      signal: AbortSignal.timeout(45_000),
-    });
+    const res = await aiChat({ messages, tools: Object.values(TOOLS).map((t) => t.def), tool_choice: 'auto', temperature: 0.2, max_tokens: 2500 }, { fetchImpl });
     if (!res.ok) {
       const text = await res.text().catch(() => '');
       logger.warn({ status: res.status, body: text.slice(0, 300) }, 'AI provider error');

@@ -4,7 +4,7 @@
  * description, the task's title and current details, the assignee's job title and the titles of the other tasks
  * in the project are sent; no personal data.
  */
-import { aiConfig } from './assistant.js';
+import { aiConfig, aiChat } from './assistant.js';
 import { logger } from '../../utils/logger.js';
 import { AppError } from '../../utils/errors.js';
 
@@ -27,12 +27,7 @@ export async function draftTaskDetails({ project, task, assigneeRole, otherTitle
     assigneeRole ? `Assigned to a: ${assigneeRole}` : null,
     otherTitles.length ? `Other tasks in the project:\n${otherTitles.slice(0, 60).map((x) => `- ${x}`).join('\n')}` : null,
   ].filter(Boolean).join('\n');
-  const res = await fetchImpl(`${cfg.baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
-    body: JSON.stringify({ model: cfg.model, temperature: 0.3, max_tokens: 700, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: user }] }),
-    signal: AbortSignal.timeout(45_000),
-  });
+  const res = await aiChat({ temperature: 0.3, max_tokens: 2500, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: user }] }, { fetchImpl });
   if (!res.ok) {
     logger.warn({ status: res.status }, 'AI task writer error');
     throw new AppError(res.status === 429 ? 429 : 502, 'AI_UNAVAILABLE', res.status === 429 ? 'The AI service is busy (free limit reached). Try again in a minute.' : 'The AI service did not answer. Try again.');

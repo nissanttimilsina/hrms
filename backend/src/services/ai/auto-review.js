@@ -15,7 +15,7 @@
  */
 import { Op } from 'sequelize';
 import { app, systemDb, withTenant } from '../../database/index.js';
-import { aiConfig } from './assistant.js';
+import { aiConfig, aiChat } from './assistant.js';
 import { notifyUsers, userIdForEmployee } from '../hr/notify.js';
 import { label } from '../work.service.js';
 import { notifyUnblocked, checklistOf, stopTimer } from '../task-extras.js';
@@ -84,13 +84,7 @@ async function evidence(t, task, pr) {
 }
 
 async function askAi(text, fetchImpl) {
-  const cfg = aiConfig();
-  const res = await fetchImpl(`${cfg.baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
-    body: JSON.stringify({ model: cfg.model, temperature: 0.1, max_tokens: 500, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: text }] }),
-    signal: AbortSignal.timeout(45_000),
-  });
+  const res = await aiChat({ temperature: 0.1, max_tokens: 2000, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: text }] }, { fetchImpl });
   if (!res.ok) throw Object.assign(new Error(`AI ${res.status}`), { retry: true });
   const raw = (await res.json()).choices?.[0]?.message?.content ?? '';
   const out = JSON.parse(raw.replace(/^```(?:json)?|```$/g, '').trim());
