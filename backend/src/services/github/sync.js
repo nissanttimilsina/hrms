@@ -73,7 +73,7 @@ const activity = (t, task, kind, body, from = null, to = null) => app.TaskActivi
 async function link(t, repo, item, g) {
   if (item.taskId) return app.Task.findOne({ where: { id: item.taskId, deletedAt: null }, transaction: t });
   for (const ref of refsIn(g.title, g.body, g.head?.ref)) {
-    const task = await findTaskByRef(t, ref);
+    const task = await findTaskByRef(t, ref, { projectId: repo.projectId });
     if (!task) continue;
     await item.update({ taskId: task.id }, { transaction: t });
     await activity(t, task, 'GITHUB', `Linked ${item.kind === 'PR' ? 'pull request' : 'issue'} #${item.number} in ${repo.fullName}: ${item.title}`, null, { url: item.url, kind: item.kind, number: item.number, repo: repo.fullName });

@@ -5,6 +5,7 @@ import { resetDatabase, makeTenant, login, as, teardown } from './helpers/contex
 import { getQueue, QUEUES } from '../src/jobs/queues.js';
 import { sys, app, withTenant } from '../src/database/index.js';
 import { autoReviews } from '../src/services/ai/auto-review.js';
+import { findTaskByRef } from '../src/services/work.service.js';
 
 // Stand-in AI: approves work whose notes say "done properly", asks for changes otherwise.
 const asked = [];
@@ -96,6 +97,21 @@ describe('Automatic review', () => {
     const t = await get('Chat screen');
     assert.equal(t.status, 'TODO');
     assert.match(t.activity.find((a) => a.body?.startsWith('AI review: not done')).body, /checks on pull request #7 failed: build/);
+  });
+
+  it('a plan ID like MJ-013 in a branch links the pull request; once merged, a sent-back task is approved', async () => {
+    const k = await task('MJ-013 · OpenAPI contract v1');
+    await submit('MJ-013 · OpenAPI contract v1', 'Wrote the contract');
+    assert.equal((await owner.post(`/projects/${project.id}/review-now`)).body.data.changes, 1);
+    assert.equal((await get('MJ-013 · OpenAPI contract v1')).status, 'TODO');
+    const found = await withTenant(tenantId, (t) => findTaskByRef(t, { prefix: 'MJ', n: 13 }));
+    assert.equal(found.id, k.id, 'MJ-13 in feature/MJ-013-openapi finds the task by its plan ID');
+    await withTenant(tenantId, (t) => app.GithubItem.create({ tenantId, repoId: '1', kind: 'PR', number: 21, title: 'MJ-013 OpenAPI', state: 'MERGED', url: 'https://github.com/x/y/pull/21', taskId: k.id, openedAt: new Date(), mergedAt: new Date() }, { transaction: t }));
+    const r = (await owner.post(`/projects/${project.id}/review-now`)).body.data;
+    assert.equal(r.sent, 1); assert.equal(r.approved, 1);
+    const t2 = await get('MJ-013 · OpenAPI contract v1');
+    assert.equal(t2.status, 'DONE');
+    assert.match(t2.activity.find((x) => x.body?.startsWith('AI review: approved')).body, /Pull request #21 is merged/);
   });
 
   it('without AI: unticked steps send it back to To do listing them', async () => {

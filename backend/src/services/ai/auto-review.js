@@ -178,10 +178,14 @@ export async function sendFinishedForReview(t, projectIds) {
   const open = await app.Task.findAll({ where: { deletedAt: null, projectId: projectIds, status: ['TODO', 'IN_PROGRESS'] }, transaction: t });
   let moved = 0;
   for (const k of open) {
+    // A merged pull request is proof of its own, even for a task the review sent back.
+    const prs = await app.GithubItem.findAll({ where: { taskId: k.id, kind: 'PR' }, attributes: ['number', 'state'], transaction: t });
+    const merged = prs.find((i) => i.state === 'MERGED');
+    const mergedWhy = merged && !prs.some((i) => i.state === 'OPEN') ? `pull request #${merged.number} is merged` : null;
     // Sent back by the review: wait until the person works on it again before sending it in again.
-    if (k.aiReviewedAt && !(await app.TaskActivity.count({ where: { taskId: k.id, authorId: { [Op.ne]: null }, createdAt: { [Op.gt]: k.aiReviewedAt } }, transaction: t }))) continue;
-    let why = null;
-    if (k.progress >= 100) why = 'progress is 100%';
+    if (!mergedWhy && k.aiReviewedAt && !(await app.TaskActivity.count({ where: { taskId: k.id, authorId: { [Op.ne]: null }, createdAt: { [Op.gt]: k.aiReviewedAt } }, transaction: t }))) continue;
+    let why = mergedWhy;
+    if (why) { /* merged */ } else if (k.progress >= 100) why = 'progress is 100%';
     else {
       const steps = await app.TaskChecklistItem.findAll({ where: { taskId: k.id }, attributes: ['done'], transaction: t });
       if (steps.length && steps.every((x) => x.done)) why = `all ${steps.length} steps are ticked`;

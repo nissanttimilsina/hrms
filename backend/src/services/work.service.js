@@ -76,11 +76,17 @@ export function refsIn(...texts) {
   return [...out.values()];
 }
 /** The task a reference points to, or null. */
-export async function findTaskByRef(t, { prefix, n }) {
+export async function findTaskByRef(t, { prefix, n }, { projectId = null } = {}) {
   if (prefix === 'T') return app.Task.findOne({ where: { number: n, deletedAt: null }, transaction: t });
   const project = await app.Project.findOne({ where: { code: prefix, deletedAt: null }, attributes: ['id'], transaction: t });
-  if (!project) return null;
-  return app.Task.findOne({ where: { projectId: project.id, seq: n, deletedAt: null }, transaction: t });
+  if (project) {
+    const k = await app.Task.findOne({ where: { projectId: project.id, seq: n, deletedAt: null }, transaction: t });
+    if (k) return k;
+  }
+  // A plan ID at the start of the title, e.g. "MJ-013 · OpenAPI contract" for the branch feature/MJ-013-openapi.
+  const byTitle = await app.Task.findAll({ where: { deletedAt: null, title: { [Op.iRegexp]: `^${prefix}-0*${n}([^0-9]|$)` } }, attributes: ['id', 'projectId', 'number', 'seq', 'title', 'status', 'tenantId', 'assigneeId', 'createdBy', 'requiresReview', 'progress', 'completedAt'], limit: 5, transaction: t });
+  if (!byTitle.length) return null;
+  return byTitle.find((k) => k.projectId === projectId) ?? (byTitle.length === 1 ? byTitle[0] : null);
 }
 
 /** Next per-company task number (serialised per tenant inside the transaction). */
