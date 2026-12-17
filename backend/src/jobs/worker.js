@@ -21,6 +21,7 @@ import { deviceOfflineAlerts, deviceRetention } from '../services/biometric/moni
 import { attendanceAlerts, clockOutReminders } from '../services/hr/attendance-alerts.js';
 import { dailyPlans } from '../services/work-plan.js';
 import { managerSummaries } from '../services/work-summary.js';
+import { autoReviews } from '../services/ai/auto-review.js';
 import { syncInstallation } from '../services/github/sync.js';
 import { workReminders, reportReminders } from '../services/work.service.js';
 import { subscriptionNotices } from '../services/subscription-notices.js';
@@ -58,6 +59,7 @@ const subscriptionWorker = new Worker(QUEUES.SUBSCRIPTIONS, async (job) => {
   if (job.name === 'clock-out-reminders') return clockOutReminders();
   if (job.name === 'daily-task-plans') return dailyPlans();
   if (job.name === 'manager-summaries') return managerSummaries();
+  if (job.name === 'auto-reviews') return autoReviews();
   if (job.name === 'github-sync') return syncInstallation(job.data.tenantId, job.data.installationId);
   if (job.name === 'work-reminders') return workReminders();
   if (job.name === 'report-reminders') return reportReminders();
@@ -96,6 +98,7 @@ await subsQ.upsertJobScheduler('device-offline', { every: 5 * 60_000 }, { name: 
 await subsQ.upsertJobScheduler('clock-out-reminders', { every: 5 * 60_000 }, { name: 'clock-out-reminders' });
 await subsQ.upsertJobScheduler('daily-task-plans', { every: 5 * 60_000 }, { name: 'daily-task-plans' });
 await subsQ.upsertJobScheduler('manager-summaries', { every: 5 * 60_000 }, { name: 'manager-summaries' });
+await subsQ.upsertJobScheduler('auto-reviews', { every: 5 * 60_000 }, { name: 'auto-reviews' });
 await subsQ.upsertJobScheduler('device-retention', { pattern: '40 3 * * *', tz: 'Asia/Kathmandu' }, { name: 'device-retention' });
 logger.info('worker started');
 

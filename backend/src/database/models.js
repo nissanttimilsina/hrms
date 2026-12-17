@@ -299,17 +299,21 @@ export function defineModels(sequelize) {
 
   // ---------------------------------------------------------------- work management
   const Project = sequelize.define('Project', {
-    id, tenantId, name: S, code: S, description: T, color: S, status: S, leadEmployeeId: U,
+    id, tenantId, name: S, code: S, description: T, color: S, status: S, leadEmployeeId: U, autoReview: B, autoReviewHours: I,
     startsOn: DataTypes.DATEONLY, endsOn: DataTypes.DATEONLY, createdBy: U, deletedAt: D,
   }, opts('projects'));
   const Task = sequelize.define('Task', {
     id, tenantId, number: I, seq: I, projectId: U, title: S, description: T, assigneeId: U, createdBy: U, priority: S, status: S,
     progress: I, requiresReview: B, startOn: DataTypes.DATEONLY, dueOn: DataTypes.DATEONLY, estimateHours: DataTypes.DECIMAL(6, 2),
-    loggedHours: DataTypes.DECIMAL(8, 2), trackedMinutes: I, tags: DataTypes.ARRAY(DataTypes.TEXT), blockedReason: T, completedAt: D, deletedAt: D,
+    loggedHours: DataTypes.DECIMAL(8, 2), trackedMinutes: I, reviewRequestedAt: D, aiReviewedAt: D, tags: DataTypes.ARRAY(DataTypes.TEXT), blockedReason: T, completedAt: D, deletedAt: D,
   }, opts('tasks'));
   const TaskActivity = sequelize.define('TaskActivity', {
     id, tenantId, taskId: U, authorId: U, kind: S, body: T, fromValue: J, toValue: J,
   }, createdOnly('task_activity'));
+  // Every way into "In review" stamps when the review was asked for (the automatic reviewer works from it).
+  Task.addHook('beforeSave', (task) => {
+    if (task.changed('status') && task.status === 'IN_REVIEW') task.reviewRequestedAt = new Date();
+  });
   const TaskDependency = sequelize.define('TaskDependency', { id, tenantId, taskId: U, dependsOnId: U, createdBy: U }, createdOnly('task_dependencies'));
   const TaskChecklistItem = sequelize.define('TaskChecklistItem', { id, tenantId, taskId: U, title: S, done: B, doneAt: D, doneBy: U, sort: I }, opts('task_checklist_items'));
   const TaskTimeEntry = sequelize.define('TaskTimeEntry', { id, tenantId, taskId: U, employeeId: U, startedAt: D, endedAt: D, minutes: I }, opts('task_time_entries'));

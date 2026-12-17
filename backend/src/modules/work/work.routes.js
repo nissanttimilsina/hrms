@@ -16,6 +16,8 @@ import { asyncHandler, ok, created, pageMeta, patchOf } from '../../utils/http.j
 import { NotFound, Forbidden, BadRequest, Conflict } from '../../utils/errors.js';
 import { githubForTask, linkByUrl, reviewPullRequest } from '../github/github.routes.js';
 import { draftTaskDetails } from '../../services/ai/task-writer.js';
+import { reviewWaiting } from '../../services/ai/auto-review.js';
+import { aiConfig } from '../../services/ai/assistant.js';
 import { dayPlan } from '../../services/work-plan.js';
 import { teamSummary, projectHealth } from '../../services/work-summary.js';
 import {
@@ -534,6 +536,8 @@ const projectBody = z.object({
   leadEmployeeId: z.string().uuid().nullable().optional(),
   startsOn: DATE.nullable().optional(),
   endsOn: DATE.nullable().optional(),
+  autoReview: z.boolean().default(false),
+  autoReviewHours: z.coerce.number().int().min(1).max(720).default(24),
 }).strict();
 
 projectsRouter.get('/', requirePermission('projects:view'), validate({ query: z.object({ status: z.string().max(60).optional() }).strict() }), asyncHandler(async (req, res) => {
@@ -604,6 +608,19 @@ projectsRouter.post('/:id/ai-drafts', requireFeature('ai_assistant'), requirePer
     }
   }
   return ok(res, { drafts, left });
+}));
+
+/** Run the automatic review now on every task of the project that waits for review (up to 10). */
+projectsRouter.post('/:id/review-now', requirePermission('projects:edit'), validate(idParam), asyncHandler(async (req, res) => {
+  const out = await req.tx(async (t) => {
+    const p = await app.Project.findOne({ where: { id: req.params.id, deletedAt: null }, transaction: t });
+    if (!p) throw NotFound('Project');
+    if (!p.autoReview) throw BadRequest('Turn on automatic review for this project first (Edit project)');
+    const r = await reviewWaiting(t, { projectId: p.id, force: true });
+    await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'project.review_now', entityType: 'project', entityId: p.id, after: { approved: r.approved, changes: r.changes }, req });
+    return { ...r, ai: !!aiConfig().apiKey };
+  });
+  return ok(res, out);
 }));
 
 /** Progress, burn-down, speed and expected finish for one project. */

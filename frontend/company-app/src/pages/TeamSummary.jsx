@@ -1,8 +1,8 @@
 import { useNavigate, useParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ResponsiveContainer, ComposedChart, Area, Line, XAxis, YAxis, Tooltip, CartesianGrid, ReferenceLine } from 'recharts';
-import { AlertTriangle, ArrowLeft, CheckCircle2, FileWarning, Hourglass, TrendingDown, Sparkles } from 'lucide-react';
-import { Card, CardBody, CardHeader, Skeleton, EmptyState, Badge, Button, cn, formatBS } from '@hrms/shared-ui';
+import { AlertTriangle, ArrowLeft, CheckCircle2, FileWarning, Hourglass, TrendingDown, Sparkles, Bot } from 'lucide-react';
+import { Card, CardBody, CardHeader, Skeleton, EmptyState, Badge, Button, useToast, cn, formatBS } from '@hrms/shared-ui';
 import { api, useAuth, PageHeader, dt } from '../lib.jsx';
 import { projectTasksPath } from './Work.jsx';
 
@@ -120,6 +120,25 @@ export function TeamOverview({ onPick }) {
   );
 }
 
+/** Run the automatic review now on the project's tasks waiting for review. */
+function ReviewNow({ projectId }) {
+  const toast = useToast();
+  const qc = useQueryClient();
+  const { data: list } = useQuery({ queryKey: ['projects'], queryFn: () => api.get('/projects') });
+  const p = (list ?? []).find((x) => x.id === projectId);
+  const run = useMutation({
+    mutationFn: () => api.post(`/projects/${projectId}/review-now`),
+    onSuccess: (r) => {
+      qc.invalidateQueries(); 
+      const parts = [r.approved && `${r.approved} approved`, r.changes && `${r.changes} sent back`, r.waiting && `${r.waiting} still waiting`].filter(Boolean);
+      toast.success(parts.length ? `Review done: ${parts.join(', ')}` : 'Nothing was waiting for review', r.waiting ? 'Tasks with running checks are decided when the checks finish.' : undefined);
+    },
+    onError: (e) => toast.error('Could not run the review', e.message),
+  });
+  if (!p?.autoReview) return null;
+  return <Button variant="secondary" loading={run.isPending} onClick={() => run.mutate()}><Bot className="size-4" />Review now</Button>;
+}
+
 /** Project progress page: burn-down chart, speed and expected finish. */
 export function ProjectProgress() {
   const a = useAuth();
@@ -138,7 +157,7 @@ export function ProjectProgress() {
     <>
       <button type="button" onClick={() => nav(-1)} className="mb-3 inline-flex items-center gap-1.5 text-sm text-ink-500 hover:text-ink-900"><ArrowLeft className="size-4" />Back</button>
       <PageHeader title={<span className="flex items-center gap-3">{h.name}<TrackBadge h={h} /></span>} description={trackLine(h)}
-        actions={<>{a.feature('ai_assistant') && a.can('projects:edit') && <Button variant="secondary" onClick={() => nav(`/projects/${h.id}/ai-details`)}><Sparkles className="size-4" />Write task details with AI</Button>}<Button variant="secondary" onClick={() => nav(projectTasksPath(a, h.id))}>View tasks</Button></>} />
+        actions={<>{a.can('projects:edit') && <ReviewNow projectId={h.id} />}{a.feature('ai_assistant') && a.can('projects:edit') && <Button variant="secondary" onClick={() => nav(`/projects/${h.id}/ai-details`)}><Sparkles className="size-4" />Write task details with AI</Button>}<Button variant="secondary" onClick={() => nav(projectTasksPath(a, h.id))}>View tasks</Button></>} />
       <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4 [&>*]:min-w-0">
         {stats.map(([l, v, sub]) => <Card key={l}><CardBody className="py-4"><p className="text-xs text-ink-500">{l}</p><p className="mt-1 text-lg font-semibold text-ink-900">{v}</p><p className="text-xs text-ink-500">{sub}</p></CardBody></Card>)}
       </div>

@@ -397,7 +397,7 @@ export function TaskDetail() {
                   return (
                     <li key={x.id} className="relative">
                       <span className={cn('absolute -left-[33px] grid size-6 place-items-center rounded-full border-2 border-white', x.kind === 'COMMENT' ? 'bg-brand-100 text-brand-700' : x.kind === 'REPORT' ? 'bg-success-50 text-success-700' : 'bg-subtle text-ink-500')}><Ico className="size-3" /></span>
-                      <p className="text-sm text-ink-700"><span className="font-medium text-ink-900">{x.author?.name ?? (x.kind === 'GITHUB' || x.body?.startsWith('By GitHub') ? 'GitHub' : 'System')}</span> {activityText(x)} <span className="text-xs text-ink-400">· {dt(x.at, true)}</span></p>
+                      <p className="text-sm text-ink-700"><span className="font-medium text-ink-900">{x.author?.name ?? (x.body?.startsWith('AI review') ? 'AI reviewer' : x.kind === 'GITHUB' || x.body?.startsWith('By GitHub') ? 'GitHub' : 'System')}</span> {activityText(x)} <span className="text-xs text-ink-400">· {dt(x.at, true)}</span></p>
                       {x.body && x.kind !== 'EDITED' && <p className={cn('mt-1.5 whitespace-pre-wrap text-sm', x.kind === 'COMMENT' ? 'rounded-lg bg-canvas px-3 py-2 text-ink-900' : 'text-ink-500')}>{x.body}</p>}
                     </li>
                   );
@@ -900,7 +900,7 @@ function ProjectCard({ p, a, nav, status, onEdit }) {
             <button type="button" onClick={() => nav(projectTasksPath(a, p.id))} className="text-left font-semibold leading-snug text-ink-900 hover:text-brand-700">{p.name}</button>
             <p className="mt-0.5 text-xs text-ink-500">{[p.code, p.lead?.name && `Lead: ${p.lead.name}`].filter(Boolean).join(' · ')}</p>
           </div>
-          <Badge tone={status[1]}>{status[0]}</Badge>
+          <div className="flex shrink-0 flex-col items-end gap-1"><Badge tone={status[1]}>{status[0]}</Badge>{p.autoReview && <Badge tone="brand">Auto review</Badge>}</div>
         </div>
         {p.description && <p className="mt-3 line-clamp-2 text-sm text-ink-700">{p.description}</p>}
 
@@ -977,7 +977,7 @@ export function Projects() {
           {data.map((p) => <ProjectCard key={p.id} p={p} a={a} nav={nav} status={STATUS_P[p.status]} onEdit={() => setDlg(p)} />)}
         </div>
       )}
-      <FormDialog open={!!dlg} onClose={() => setDlg(null)} title={dlg?.id ? 'Edit project' : 'New project'} initial={dlg?.id ? { ...dlg, leadEmployeeId: dlg.leadEmployeeId ?? '' } : { color: '#2453d6', status: 'ACTIVE' }}
+      <FormDialog open={!!dlg} onClose={() => setDlg(null)} title={dlg?.id ? 'Edit project' : 'New project'} initial={dlg?.id ? { ...dlg, leadEmployeeId: dlg.leadEmployeeId ?? '', autoReviewHours: String(dlg.autoReviewHours ?? 24) } : { color: '#2453d6', status: 'ACTIVE', autoReview: false, autoReviewHours: '24' }}
         loading={save.isPending} error={save.error}
         fields={[
           { name: 'name', label: 'Name', required: true }, { name: 'code', label: 'Short code', placeholder: 'e.g. WEB' },
@@ -985,9 +985,11 @@ export function Projects() {
           { name: 'leadEmployeeId', label: 'Project lead', type: 'select', options: (people ?? []).map((e) => ({ value: e.id, label: `${e.firstName} ${e.lastName}` })), placeholder: 'No lead' },
           { name: 'status', label: 'Status', type: 'select', options: Object.entries(STATUS_P).map(([value, [label]]) => ({ value, label })) },
           { name: 'startsOn', label: 'Start', type: 'date' }, { name: 'endsOn', label: 'Target end', type: 'date' },
+          { name: 'autoReview', type: 'checkbox', checkLabel: 'Automatic review: the AI checks tasks sent for review against their "Done when" and marks them done, or sends them back with what is missing. Tasks at 100% or with every step ticked are sent for review by themselves.', span: 2 },
+          { name: 'autoReviewHours', label: 'Without an AI key, approve after', type: 'select', options: [[4, '4 hours'], [8, '8 hours'], [24, '1 day'], [48, '2 days'], [72, '3 days']].map(([value, label]) => ({ value: String(value), label })), hint: 'Used only when no AI key is set on the server' },
           { name: 'color', label: 'Colour', type: 'select', options: [['#2453d6', 'Blue'], ['#16a34a', 'Green'], ['#d97706', 'Amber'], ['#dc2626', 'Red'], ['#7c3aed', 'Purple'], ['#0891b2', 'Teal'], ['#475569', 'Slate']].map(([value, label]) => ({ value, label })) },
         ]}
-        onSubmit={(b) => save.mutate({ ...b, code: b.code ? b.code.toUpperCase() : null, leadEmployeeId: b.leadEmployeeId || null, startsOn: b.startsOn ? b.startsOn.slice(0, 10) : null, endsOn: b.endsOn ? b.endsOn.slice(0, 10) : null })} />
+        onSubmit={(b) => save.mutate({ ...b, autoReview: !!b.autoReview, autoReviewHours: Number(b.autoReviewHours || 24), code: b.code ? b.code.toUpperCase() : null, leadEmployeeId: b.leadEmployeeId || null, startsOn: b.startsOn ? b.startsOn.slice(0, 10) : null, endsOn: b.endsOn ? b.endsOn.slice(0, 10) : null })} />
     </>
   );
 }

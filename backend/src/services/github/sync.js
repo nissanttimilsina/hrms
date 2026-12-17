@@ -148,7 +148,12 @@ export async function handleWebhook({ name, payload, deliveryId }) {
       if (a === 'opened' || a === 'reopened') await event(t, tenantId, { ...base, kind: 'PR_OPENED', actor: g.user?.login, number: g.number, title: g.title, url: g.html_url, at: a === 'opened' ? g.created_at : g.updated_at, key: `pr:${repo.repoId}:${g.number}:opened:${a === 'opened' ? g.created_at : deliveryId}` });
       if (a === 'closed') await event(t, tenantId, { ...base, kind: g.merged_at ? 'PR_MERGED' : 'PR_CLOSED', actor: g.merged_by?.login ?? payload.sender?.login, number: g.number, title: g.title, url: g.html_url, at: g.merged_at ?? g.closed_at, key: `pr:${repo.repoId}:${g.number}:${g.merged_at ? 'merged' : `closed:${g.closed_at}`}` });
       if (task && OPEN_TASK.includes(task.status)) {
-        if (a === 'closed' && g.merged_at) await setStatus(t, task, task.requiresReview ? 'IN_REVIEW' : 'DONE', `pull request #${g.number} merged${task.requiresReview ? ' (waiting for sign-off)' : ''}`);
+        if (a === 'closed' && g.merged_at) {
+          // With automatic review on, a merged pull request is the sign-off.
+          const auto = task.projectId && (await app.Project.findByPk(task.projectId, { attributes: ['autoReview'], transaction: t }))?.autoReview;
+          const wait = task.requiresReview && !auto;
+          await setStatus(t, task, wait ? 'IN_REVIEW' : 'DONE', `pull request #${g.number} merged${wait ? ' (waiting for sign-off)' : ''}`);
+        }
         else if (a === 'closed') {
           const stillOpen = await app.GithubItem.count({ where: { taskId: task.id, kind: 'PR', state: 'OPEN' }, transaction: t });
           if (!stillOpen && task.status === 'IN_REVIEW') await setStatus(t, task, 'IN_PROGRESS', `pull request #${g.number} closed without merging`);
