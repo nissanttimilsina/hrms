@@ -4,7 +4,7 @@ import http from 'node:http';
 import { resetDatabase, makeTenant, login, as, api, host, teardown, PASSWORD } from './helpers/context.js';
 import { getQueue, QUEUES } from '../src/jobs/queues.js';
 import { sys } from '../src/database/index.js';
-import { aiReportReviews } from '../src/services/ai/report-review.js';
+import { aiReportReviews, reviewSubmittedReport } from '../src/services/ai/report-review.js';
 import { localDate } from '../src/services/hr/calendar.js';
 
 const asked = [];
@@ -40,8 +40,9 @@ describe('AI review of daily reports', () => {
   });
   after(async () => { llm.close(); delete process.env.AI_API_KEY; delete process.env.AI_BASE_URL; await teardown(); });
 
-  it('is off until a manager turns it on', async () => {
-    assert.deepEqual((await owner.get('/work-reports/ai-review')).body.data, { enabled: false, ai: true, waiting: 0 });
+  it('is on by default; a manager can turn it off and on', async () => {
+    assert.deepEqual((await owner.get('/work-reports/ai-review')).body.data, { enabled: true, ai: true, waiting: 0 });
+    assert.equal((await owner.put('/work-reports/ai-review').send({ enabled: false })).body.data.enabled, false);
     assert.equal((await owner.post('/work-reports/ai-review/run')).status, 400);
     assert.equal((await dev.put('/work-reports/ai-review').send({ enabled: true })).status, 403);
     assert.equal((await owner.put('/work-reports/ai-review').send({ enabled: true })).body.data.enabled, true);
@@ -50,8 +51,11 @@ describe('AI review of daily reports', () => {
   it('rates a submitted report with stars and feedback, and tells the person', async () => {
     const r = await dev.put(`/work-reports/mine/${day}`).send({ summary: 'Built the login screen', items: [{ taskId: task.id, description: 'Login form with validation', hours: 5, progress: 80 }], submit: true });
     assert.equal(r.status, 200, JSON.stringify(r.body));
-    assert.equal((await aiReportReviews(new Date())).reviewed, 0, 'waits a minute after submitting');
-    assert.equal((await aiReportReviews(new Date(Date.now() + 2 * 60_000))).reviewed, 1);
+    assert.equal((await aiReportReviews(new Date())).reviewed, 0, 'the sweep leaves a just-submitted report to its own job');
+    // The job queued on submit reviews it a few seconds later.
+    const job = (await getQueue(QUEUES.SUBSCRIPTIONS).getJobs(['delayed', 'waiting'])).find((j) => j.name === 'ai-report-review' && j.data.reportId === r.body.data.id);
+    assert.ok(job, 'queued on submit');
+    assert.equal(await reviewSubmittedReport(job.data), 4);
     const rep = (await owner.get(`/work-reports/${r.body.data.id}`)).body.data;
     assert.equal(rep.status, 'APPROVED');
     assert.equal(rep.rating, 4);

@@ -17,7 +17,7 @@ import { NotFound, Forbidden, BadRequest, Conflict } from '../../utils/errors.js
 import { githubForTask, linkByUrl, reviewPullRequest } from '../github/github.routes.js';
 import { draftTaskDetails } from '../../services/ai/task-writer.js';
 import { reviewWaiting } from '../../services/ai/auto-review.js';
-import { SETTING as AI_REPORT_SETTING, aiReportReviewOn, reviewWaitingReports } from '../../services/ai/report-review.js';
+import { SETTING as AI_REPORT_SETTING, aiReportReviewOn, reviewWaitingReports, queueReportReview } from '../../services/ai/report-review.js';
 import { aiConfig } from '../../services/ai/assistant.js';
 import { dayPlan } from '../../services/work-plan.js';
 import { teamSummary, projectHealth } from '../../services/work-summary.js';
@@ -812,6 +812,7 @@ workReportsRouter.put('/mine/:date', requirePermission('work_reports:create'), v
     }
     return app.WorkReport.findByPk(r.id, { include: reportInclude(), transaction: t });
   });
+  if (b.submit) await queueReportReview({ tenantId: req.auth.tenantId, reportId: report.id, timezone: req.auth.ctx.tenant.timezone });
   return ok(res, presentReport(report));
 }));
 

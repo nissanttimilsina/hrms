@@ -615,7 +615,7 @@ function AiReportReview({ onDone }) {
         <span className="grid size-10 shrink-0 place-items-center rounded-full bg-brand-50 text-brand-700"><Sparkles className="size-5" /></span>
         <div className="min-w-0 flex-1">
           <p className="font-semibold text-ink-900">AI reviews daily reports</p>
-          <p className="text-sm text-ink-500">{!data.ai ? 'Needs the AI key on the server.' : data.enabled ? `On. A few minutes after a report is submitted, the AI compares it with the day's tasks, timer and hours, gives 1 to 5 stars and feedback. You can still change the stars.${data.waiting ? ` ${data.waiting} waiting now.` : ''}` : 'Off. Turn it on to have every submitted report rated with stars and feedback automatically.'}</p>
+          <p className="text-sm text-ink-500">{!data.ai ? 'Needs the AI key on the server.' : data.enabled ? `On. Seconds after a report is submitted, the AI compares it with the day's tasks, timer and hours, gives 1 to 5 stars and feedback. You can still change the stars.${data.waiting ? ` ${data.waiting} waiting now.` : ''}` : 'Off. Turn it on to have every submitted report rated with stars and feedback automatically.'}</p>
         </div>
         <div className="flex shrink-0 items-center gap-3">
           {data.enabled && data.ai && <Button size="sm" variant="secondary" loading={run.isPending} onClick={() => run.mutate()}>Review now</Button>}

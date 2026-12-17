@@ -12,9 +12,10 @@ import { label } from '../work.service.js';
 import { localDate } from '../hr/calendar.js';
 import { getTenantContext, evaluateAccess } from '../subscription.service.js';
 import { logger } from '../../utils/logger.js';
+import { getQueue, QUEUES } from '../../jobs/queues.js';
 
 export const SETTING = 'work.ai_report_review';
-const SETTLE_MS = 60_000;
+const SETTLE_MS = 15_000;
 const PER_RUN = 15;
 
 const SYSTEM = `You review an employee's daily work report for a small software company in Nepal, like a fair team lead.
@@ -64,7 +65,7 @@ async function askAi(text, fetchImpl) {
 
 export async function aiReportReviewOn(t) {
   const row = await app.TenantSetting.findOne({ where: { key: SETTING }, transaction: t });
-  return !!row?.value?.enabled;
+  return row ? !!row.value?.enabled : true; // on unless a manager turned it off
 }
 
 /** Review one submitted report. Returns the rating, or null when it was not reviewed. */
@@ -92,6 +93,24 @@ export async function reviewWaitingReports(t, { tz, now = new Date(), force = fa
     if (await reviewReport(t, r, { tz, fetchImpl })) out.reviewed += 1; else out.waiting += 1;
   }
   return out;
+}
+
+/** Review one report right after it is submitted (queued with a short delay by the report route). */
+export async function reviewSubmittedReport({ tenantId, reportId, timezone }) {
+  if (!aiConfig().apiKey) return null;
+  return withTenant(tenantId, async (t) => {
+    if (!(await aiReportReviewOn(t))) return null;
+    const r = await app.WorkReport.findByPk(reportId, { transaction: t });
+    return r ? reviewReport(t, r, { tz: timezone || 'Asia/Kathmandu' }) : null;
+  });
+}
+
+/** Queue the review of a just-submitted report a few seconds from now. Falls back to the 5-minute sweep. */
+export async function queueReportReview({ tenantId, reportId, timezone }) {
+  try {
+    const q = getQueue(QUEUES.SUBSCRIPTIONS);
+    if (q && aiConfig().apiKey) await q.add('ai-report-review', { tenantId, reportId, timezone }, { delay: 15_000, jobId: `ai-report-review:${reportId}:${Date.now()}`, removeOnComplete: 100, removeOnFail: 100 });
+  } catch (err) { logger.warn({ err: err.message }, 'could not queue the report review; the sweep will do it'); }
 }
 
 export async function aiReportReviews(now = new Date()) {
