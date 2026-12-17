@@ -66,8 +66,10 @@ describe('Automatic review', () => {
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.equal(r.body.data.changes, 1);
     let t = await get('OTP screen');
-    assert.equal(t.status, 'IN_PROGRESS');
-    assert.match(t.activity.find((a) => a.body?.startsWith('AI review: changes')).body, /- Show an error for a wrong OTP/);
+    assert.equal(t.status, 'TODO', 'back to To do');
+    assert.match(t.activity.find((a) => a.body?.startsWith('AI review: not done')).body, /What is left:\n- Show an error for a wrong OTP/);
+    // It does not bounce straight back into review by itself.
+    assert.equal((await owner.post(`/projects/${project.id}/review-now`)).body.data.sent, 0);
     await submit('OTP screen', 'Added the error message, done properly');
     assert.equal((await owner.post(`/projects/${project.id}/review-now`)).body.data.approved, 1);
     t = await get('OTP screen');
@@ -92,8 +94,20 @@ describe('Automatic review', () => {
     assert.equal((await owner.post(`/projects/${project.id}/review-now`)).body.data.changes, 1);
     assert.equal(asked.length, before);
     const t = await get('Chat screen');
-    assert.equal(t.status, 'IN_PROGRESS');
-    assert.match(t.activity.find((a) => a.body?.startsWith('AI review: changes')).body, /checks on pull request #7 failed: build/);
+    assert.equal(t.status, 'TODO');
+    assert.match(t.activity.find((a) => a.body?.startsWith('AI review: not done')).body, /checks on pull request #7 failed: build/);
+  });
+
+  it('without AI: unticked steps send it back to To do listing them', async () => {
+    delete process.env.AI_API_KEY;
+    const k = await task('Photo upload');
+    const steps = (await owner.post(`/tasks/${k.id}/checklist`).send({ titles: ['Pick photo', 'Crop', 'Upload'] })).body.data;
+    await owner.patch(`/tasks/${k.id}/checklist/${steps[0].id}`).send({ done: true });
+    await submit('Photo upload', 'Mostly done');
+    assert.equal((await owner.post(`/projects/${project.id}/review-now`)).body.data.changes, 1);
+    const t = await get('Photo upload');
+    assert.equal(t.status, 'TODO');
+    assert.match(t.activity.find((a) => a.body?.startsWith('AI review: not done')).body, /2 of 3 steps are not ticked\.\nWhat is left:\n- Step not done: Crop\n- Step not done: Upload/);
   });
 
   it('without AI: ticked steps approve at once; otherwise after the waiting time', async () => {

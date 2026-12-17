@@ -18,7 +18,7 @@ import { app, systemDb, withTenant } from '../../database/index.js';
 import { aiConfig } from './assistant.js';
 import { notifyUsers, userIdForEmployee } from '../hr/notify.js';
 import { label } from '../work.service.js';
-import { notifyUnblocked, checklistOf } from '../task-extras.js';
+import { notifyUnblocked, checklistOf, stopTimer } from '../task-extras.js';
 import { installationCall } from '../github/client.js';
 import { getTenantContext, evaluateAccess } from '../subscription.service.js';
 import { logger } from '../../utils/logger.js';
@@ -108,13 +108,18 @@ async function approve(t, task, project, why) {
   return 'approved';
 }
 
+/** Not finished: back to the person's To do with what is left (open checklist steps first). */
 async function sendBack(t, task, project, why, missing = []) {
   const from = { status: task.status, progress: task.progress };
-  const body = `AI review: changes needed. ${why}${missing.length ? `\n${missing.map((m) => `- ${m}`).join('\n')}` : ''}`;
-  await task.update({ status: 'IN_PROGRESS', completedAt: null, aiReviewedAt: new Date() }, { transaction: t });
-  await activity(t, task, 'STATUS', body, from, { status: 'IN_PROGRESS', progress: task.progress });
+  const open = (await checklistOf(t, task.id)).filter((c) => !c.done).map((c) => `Step not done: ${c.title}`);
+  const left = [...new Set([...open, ...missing])].slice(0, 12);
+  const body = `AI review: not done yet, back to To do. ${why}${left.length ? `\nWhat is left:\n${left.map((m) => `- ${m}`).join('\n')}` : ''}`;
+  const running = await app.TaskTimeEntry.findOne({ where: { taskId: task.id, endedAt: null }, transaction: t });
+  if (running) await stopTimer(t, running.employeeId);
+  await task.update({ status: 'TODO', completedAt: null, progress: Math.min(task.progress, 90), aiReviewedAt: new Date() }, { transaction: t });
+  await activity(t, task, 'STATUS', body, from, { status: 'TODO', progress: task.progress });
   const uid = await userIdForEmployee(t, task.assigneeId);
-  await notifyUsers(t, [uid], { type: 'task.changes', title: `Changes needed: ${label(task, project)} ${task.title}`.slice(0, 200), body: body.replace(/^AI review: changes needed\. /, ''), link: `/tasks/${task.id}`, email: true, cta: 'Open the task' });
+  await notifyUsers(t, [uid], { type: 'task.changes', title: `Changes needed: ${label(task, project)} ${task.title}`.slice(0, 200), body: body.replace(/^AI review: not done yet, back to To do\. /, ''), link: `/tasks/${task.id}`, email: true, cta: 'Open the task' });
   return 'changes';
 }
 
@@ -146,26 +151,29 @@ export async function reviewTask(t, task, { now = new Date(), force = false, fet
     const failed = Object.entries(openPr.checks ?? {}).filter(([, r]) => ['failure', 'timed_out', 'cancelled', 'action_required', 'error'].includes(r.conclusion)).map(([n]) => n);
     return sendBack(t, task, project, `The checks on pull request #${openPr.number} failed${failed.length ? `: ${failed.join(', ')}` : ''}. Fix them and send it for review again.`);
   }
-  if (openPr?.checksState === 'pending') return 'waiting';
+  const age = now - asked;
+  if (openPr?.checksState === 'pending' && age < 2 * 3600_000) return 'waiting'; // checks still running; decide anyway after 2 hours
 
   if (aiConfig().apiKey) {
     const ev = await evidence(t, task, pr);
     let verdict;
     try { verdict = await askAi(ev.text, fetchImpl); } catch (err) {
-      logger.warn({ err: err.message, taskId: task.id }, 'auto review: AI failed, will retry');
-      return 'waiting';
+      logger.warn({ err: err.message, taskId: task.id }, 'auto review: AI failed');
+      verdict = null;
+      if (age < 3600_000) return 'waiting'; // try the AI again; after an hour decide by the rules below
     }
-    if (verdict.decision === 'approve') {
+    if (verdict?.decision === 'approve') {
       if (openPr) await approveOnGithub(t, openPr, verdict.reason);
       return approve(t, task, project, verdict.reason || 'The work matches the task.');
     }
-    return sendBack(t, task, project, verdict.reason || 'Something is missing.', verdict.missing);
+    if (verdict) return sendBack(t, task, project, verdict.reason || 'Something is missing.', verdict.missing);
   }
 
-  // No AI: clear evidence, or nobody reviewed within the project's waiting time.
+  // No AI (or it kept failing): decide from the steps and the pull request.
   const checklist = await checklistOf(t, task.id);
   if (checklist.length && checklist.every((c) => c.done)) return approve(t, task, project, `All ${checklist.length} steps are ticked.`);
   if (openPr?.checksState === 'success') return approve(t, task, project, `The checks on pull request #${openPr.number} passed.`);
+  if (checklist.length) return sendBack(t, task, project, `${checklist.filter((c) => !c.done).length} of ${checklist.length} steps are not ticked.`);
   if (now - asked >= project.autoReviewHours * 3600_000) return approve(t, task, project, `Nobody reviewed it within ${project.autoReviewHours} hours.`);
   return 'waiting';
 }
@@ -176,6 +184,8 @@ export async function sendFinishedForReview(t, projectIds) {
   const open = await app.Task.findAll({ where: { deletedAt: null, projectId: projectIds, status: ['TODO', 'IN_PROGRESS'] }, transaction: t });
   let moved = 0;
   for (const k of open) {
+    // Sent back by the review: wait until the person works on it again before sending it in again.
+    if (k.aiReviewedAt && !(await app.TaskActivity.count({ where: { taskId: k.id, authorId: { [Op.ne]: null }, createdAt: { [Op.gt]: k.aiReviewedAt } }, transaction: t }))) continue;
     let why = null;
     if (k.progress >= 100) why = 'progress is 100%';
     else {
