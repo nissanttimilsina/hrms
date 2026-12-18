@@ -10,7 +10,9 @@ const digest = s => createHash('sha256').update(s).digest('base64url');
 const valid = s => typeof s === 'string' && /^[A-Za-z0-9_-]{43}$/.test(s);
 const key = (kind, token) => 'mcp:merojodi:v1:' + kind + ':' + digest(token);
 
-export function routes(router, { redis, session, read, callback }) {
+export function routes(router, { redis, session, read, work, callback }) {
+  const manage = 'hrms.manage';
+  const scopes = work ? [scope, manage] : [scope];
   const redirect = callback || 'https://chatgpt.com/connector_platform_oauth_redirect';
   if (redirect !== 'https://chatgpt.com/connector_platform_oauth_redirect' &&
       !/^https:\/\/chatgpt\.com\/connector\/oauth\/[A-Za-z0-9_-]+$/.test(redirect)) throw Error('Invalid MCP redirect');
@@ -32,14 +34,14 @@ export function routes(router, { redis, session, read, callback }) {
   const metadata = origin + '/.well-known/oauth-protected-resource/api/v1/mcp';
   for (const path of ['/.well-known/oauth-protected-resource', new URL(metadata).pathname]) {
     router.get(path, wrap((_, res) => res.json({ resource, authorization_servers: [origin],
-      bearer_methods_supported: ['header'], scopes_supported: [scope] })));
+      bearer_methods_supported: ['header'], scopes_supported: scopes })));
   }
   router.get('/.well-known/oauth-authorization-server', wrap((_, res) => res.json({
     issuer: origin, authorization_endpoint: origin + root + '/authorize', token_endpoint: origin + root + '/token',
     registration_endpoint: origin + root + '/register', response_types_supported: ['code'],
     authorization_response_iss_parameter_supported: true, code_challenge_methods_supported: ['S256'],
     grant_types_supported: ['authorization_code', 'refresh_token'], token_endpoint_auth_methods_supported: ['none'],
-    scopes_supported: [scope, 'offline_access'],
+    scopes_supported: [...scopes, 'offline_access'],
   })));
   router.post(root + '/register', wrap(async (req, res) => {
     const uris = req.body?.redirect_uris;
@@ -54,15 +56,17 @@ export function routes(router, { redis, session, read, callback }) {
     if (q.resource !== resource || q.redirect_uri !== redirect || q.response_type !== 'code' ||
         q.code_challenge_method !== 'S256' || !valid(q.code_challenge) ||
         typeof q.state !== 'string' || !q.state || q.state.length > 4096 ||
-        (q.scope && (typeof q.scope !== 'string' || q.scope.split(' ').some(s => ![scope, 'offline_access'].includes(s)))) ||
+        (q.scope && (typeof q.scope !== 'string' || q.scope.split(' ').some(s => ![...scopes, 'offline_access'].includes(s)))) ||
         (await get('client', q.client_id))?.redirect !== redirect) return res.sendStatus(400);
-    const ticket = await save('consent', { client: q.client_id, challenge: q.code_challenge, state: q.state, redirect }, 300);
+    const managing = !!work && !!q.scope?.split(' ').includes(manage);
+    if (managing && q.scope.split(' ').includes(scope)) return res.sendStatus(400);
+    const ticket = await save('consent', { managing, client: q.client_id, challenge: q.code_challenge, state: q.state, redirect }, 300);
     res.cookie('mcp_consent', digest(ticket), { path: root, secure: true, httpOnly: true, sameSite: 'strict', maxAge: 300000 });
     res.set('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://chatgpt.com");
-    return res.type('html').send(`<!doctype html><title>Lishnu HRMS</title><h1>Connect MeroJodi to ChatGPT?</h1>
-      <p>Sign in to Lishnu HRMS in another tab first. Allow ChatGPT to read task titles, assignees, deadlines, statuses and progress visible to your current account for up to 7 days. Sign out of HRMS to disconnect.</p>
+    return res.type('html').send(`<!doctype html><title>Lishnu HRMS</title><h1>Connect ${managing ? 'all accessible HRMS projects' : 'MeroJodi'} to ChatGPT?</h1>
+      <p>Sign in to Lishnu HRMS in another tab first. ${managing ? 'Allow ChatGPT to read team performance and reports, create and edit projects, assign, comment on and review tasks, link pull requests, replace and submit your reports and review team reports. Changes are audited and can notify colleagues. This applies within your HRMS permissions' : 'Allow ChatGPT to read task titles, assignees, deadlines, statuses and progress visible to your current account'} for up to 7 days. Sign out of HRMS to disconnect.</p>
       <form method="post" action="${root}/authorize"><input type="hidden" name="ticket" value="${ticket}">
-      <button name="decision" value="allow">Allow read-only access</button> <button name="decision" value="deny">Cancel</button></form>`);
+      <button name="decision" value="allow">Allow ${managing ? 'work management' : 'read-only access'}</button> <button name="decision" value="deny">Cancel</button></form>`);
   }));
   router.post(root + '/authorize', wrap(async (req, res) => {
     const { ticket, decision } = req.body;
@@ -73,9 +77,9 @@ export function routes(router, { redis, session, read, callback }) {
     next.searchParams.set('state', c.state);
     next.searchParams.set('iss', origin);
     if (decision === 'allow') {
-      const user = await session(req.cookies.hrms_rt);
+      const user = await session(req.cookies.hrms_rt, c.managing);
       if (!user) return res.status(403).send('Sign in to Lishnu HRMS first, then reconnect from ChatGPT.');
-      const code = await save('code', { ...c, user, until: Date.now() + 7 * 86400000 }, 60);
+      const code = await save('code', { ...c, user: c.managing ? { ...user, work: true } : user, until: Date.now() + 7 * 86400000 }, 60);
       next.searchParams.set('code', code);
     } else next.searchParams.set('error', 'access_denied');
     return res.redirect(303, next.href);
@@ -94,10 +98,13 @@ export function routes(router, { redis, session, read, callback }) {
       c = await get('refresh', q.refresh_token, true);
     } else return invalid();
     if (!c || c.client !== q.client_id || c.redirect !== redirect) return invalid();
+    const granted = c.user.work ? manage : scope;
+    if ((c.user.work && !work) || (q.scope && (typeof q.scope !== 'string' ||
+        q.scope.split(' ').some(s => ![granted, 'offline_access'].includes(s))))) return invalid();
     const ttl = Math.floor((c.until - Date.now()) / 1000);
     if (ttl < 1) return invalid();
     const expires_in = Math.min(ttl, 1800);
-    return res.json({ token_type: 'Bearer', scope, expires_in,
+    return res.json({ token_type: 'Bearer', scope: granted, expires_in,
       access_token: await save('access', c.user, expires_in),
       refresh_token: await save('refresh', { user: c.user, until: c.until, client: c.client, redirect }, ttl) });
   }));
@@ -105,9 +112,9 @@ export function routes(router, { redis, session, read, callback }) {
     if (req.get('origin') && ![origin, 'https://chatgpt.com'].includes(req.get('origin'))) return res.sendStatus(403);
     const token = /^Bearer ([\w-]{43})$/.exec(req.get('authorization') || '')?.[1];
     const user = await get('access', token);
-    if (!user) return res.set('WWW-Authenticate', `Bearer resource_metadata="${metadata}", scope="${scope}"`).sendStatus(401);
+    if (!user || (user.work && !work)) return res.set('WWW-Authenticate', `Bearer resource_metadata="${metadata}", scope="${scope}"`).sendStatus(401);
     if (!req.is('application/json')) return res.sendStatus(415);
-    const reply = await rpc(req.body, () => read(user));
+    const reply = user.work ? await work(req, user) : await rpc(req.body, () => read(user));
     return reply ? res.json(reply) : res.status(202).end();
   }));
   router.all('/api/v1/mcp', (_, res) => res.set('Allow', 'POST').sendStatus(405));
