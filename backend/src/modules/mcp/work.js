@@ -110,6 +110,7 @@ export async function workRpc(source, auth, redis) {
   }
   try {
     const value = await dispatch(entry, parsed.data, auth, source);
+    if (entry.tool.name === 'report') delete value.data.attendance;
     if (entry.tool.name === 'my_report') {
       const { date, report, editable } = value.data;
       value.data = { date, report, editable };
