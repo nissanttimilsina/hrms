@@ -80,6 +80,9 @@ test('management rejects route injection, read-only writes and duplicate request
     assert.equal((await run(a)).error.code, -32602);
   assert.match((await run(args)).result.content[0].text, /read-only/);
   auth.access.state = 'ACTIVE';
+  auth.grants = new Map();
+  const denied = await run(args, { set: async () => 'OK' });
+  assert.match(denied.result.content[0].text, /FORBIDDEN/);
   const duplicate = await run(args, { set: async (...params) => { assert.equal(params.at(-1), 'NX'); return null; } });
   assert.match(duplicate.result.content[0].text, /Already attempted/);
   const list = await workRpc({ body: { jsonrpc: '2.0', id: 1, method: 'tools/list' } }, auth);
