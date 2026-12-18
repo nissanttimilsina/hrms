@@ -70,7 +70,9 @@ test('OAuth consent, PKCE, token rotation and protected RPC', async () => {
 });
 
 
-test('management rejects route injection, read-only writes and duplicate requests before dispatch', async () => {
+test('management rejects route injection, read-only writes and duplicate requests before dispatch', async t => {
+  const { redis: connection } = await import('../src/services/redis.js');
+  t.after(() => connection?.disconnect());
   const { workRpc } = await import('../src/modules/mcp/work.js');
   const id = 'f0752a44-b235-4492-a704-a24a95ac36cb';
   const args = { requestId: id, id, progress: 50 };
