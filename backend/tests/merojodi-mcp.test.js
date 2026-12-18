@@ -71,6 +71,8 @@ test('OAuth consent, PKCE, token rotation and protected RPC', async () => {
 
 
 test('management rejects route injection, read-only writes and duplicate requests before dispatch', async t => {
+  process.env.NODE_ENV = 'test';
+  process.env.JWT_ACCESS_SECRET ??= createHash('sha256').update('isolated-test-only').digest('hex');
   const { redis: connection } = await import('../src/services/redis.js');
   t.after(() => connection?.disconnect());
   const { workRpc } = await import('../src/modules/mcp/work.js');
