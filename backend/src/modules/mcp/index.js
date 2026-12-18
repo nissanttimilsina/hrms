@@ -1,3 +1,4 @@
+import { workRpc } from './work.js';
 import express from 'express';
 import { Op } from 'sequelize';
 import { app, sys, withTenant } from '../../database/index.js';
@@ -22,15 +23,15 @@ async function active(where) {
   });
 }
 
-async function session(cookie) {
+async function session(cookie, manage = false) {
   if (typeof cookie !== 'string' || !cookie) return null;
   const user = await active({ tokenHash: sha256(cookie) });
   if (!user) return null;
-  await read(user, true);
+  await read(user, true, manage);
   return user;
 }
 
-async function read({ tenantId, userId, familyId }, checkOnly = false) {
+async function read({ tenantId, userId, familyId }, checkOnly = false, manage = false) {
   const current = await active({ userId, familyId });
   if (!current || current.tenantId !== tenantId || await isSessionRevoked(familyId)) throw Error('Inactive session');
   const ctx = await getTenantContext(tenantId);
@@ -43,6 +44,13 @@ async function read({ tenantId, userId, familyId }, checkOnly = false) {
     for (const name of ['tasks:view', 'projects:view']) {
       const grant = grants.get(name);
       if (!grant || (grant.module && features.has(grant.module) && !ctx.features.includes(grant.module))) throw Error('Permission denied');
+    }
+    if (manage) {
+      const employee = user.employeeId && await app.Employee.findByPk(user.employeeId, { transaction: t });
+      return {
+        subjectType: 'TENANT', tenantId, userId, sessionId: familyId, user, employee, grants, ctx, access: evaluateAccess(ctx),
+        principal: { userId, employeeId: employee?.id ?? null, departmentId: employee?.departmentId ?? null, branchId: employee?.branchId ?? null },
+      };
     }
     const project = await app.Project.findOne({ where: { code: 'MEROJODI', deletedAt: null }, attributes: ['id', 'code'], transaction: t });
     if (!project) throw Error('Project unavailable');
@@ -69,6 +77,9 @@ async function read({ tenantId, userId, familyId }, checkOnly = false) {
 export function mcpRouter(limit) {
   const r = express.Router();
   r.use(limit, express.urlencoded({ extended: false, limit: '16kb' }));
-  if (redis) routes(r, { redis, session, read, callback: process.env.MEROJODI_MCP_REDIRECT });
+  const work = process.env.HRMS_WORK_MCP_ENABLED === 'true'
+    ? async (req, user) => workRpc(req, await read(user, true, true), redis)
+    : undefined;
+  if (redis) routes(r, { redis, session, read, work, callback: process.env.MEROJODI_MCP_REDIRECT });
   return r;
 }

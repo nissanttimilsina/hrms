@@ -25,7 +25,7 @@ test('OAuth consent, PKCE, token rotation and protected RPC', async () => {
   const router = { get: (p, f) => handlers.set('GET ' + p, f), post: (p, f) => handlers.set('POST ' + p, f), all() {} };
   const redis = { get: k => db.get(k) ?? null, set: (k, v) => db.set(k, v),
     call(cmd, k) { assert.equal(cmd, 'GETDEL'); const v = this.get(k); db.delete(k); return v; } };
-  routes(router, { redis, session: c => c === 'test-only' && { userId: 'A' }, read: u => { assert.equal(u.userId, 'A'); return sample; } });
+  routes(router, { redis, work: async (_, u) => ({ managed: u.work }), session: c => c === 'test-only' && { userId: 'A' }, read: u => { assert.equal(u.userId, 'A'); return sample; } });
   async function request(path, body, headers = {}, method = 'POST') {
     const res = { statusCode: 200, set() { return this; }, type() { return this; }, status(n) { this.statusCode = n; return this; },
       json(v) { this.value = v; }, send(v) { this.value = v; }, sendStatus(n) { this.statusCode = n; },
@@ -56,6 +56,40 @@ test('OAuth consent, PKCE, token rotation and protected RPC', async () => {
   const headers = { authorization: 'Bearer ' + access_token };
   assert.equal((await request('/api/v1/mcp', call('merojodi_tasks'), headers)).value.result.content.length, 1);
   const refresh = { client_id, resource, grant_type: 'refresh_token', refresh_token };
-  assert.ok((await token(refresh)).value.access_token);
+  const rotated = (await token(refresh)).value;
+  assert.equal(rotated.scope, 'merojodi.read');
+  assert.equal((await token({ ...refresh, refresh_token: rotated.refresh_token, scope: 'hrms.manage' })).statusCode, 400);
+  assert.equal((await request('/api/v1/mcp', call('update_task'), headers)).value.error.code, -32602);
+  q.scope = 'hrms.manage';
+  const management = (await token(await grant())).value;
+  assert.equal(management.scope, 'hrms.manage');
+  const auth = { authorization: 'Bearer ' + management.access_token };
+  assert.equal((await request('/api/v1/mcp', call('tasks'), auth)).value.managed, true);
+  assert.equal((await token({ ...refresh, refresh_token: management.refresh_token })).value.scope, 'hrms.manage');
   assert.equal((await token(refresh)).statusCode, 400);
+});
+
+
+test('management rejects route injection, read-only writes and duplicate requests before dispatch', async t => {
+  process.env.NODE_ENV = 'test';
+  process.env.JWT_ACCESS_SECRET ??= createHash('sha256').update('isolated-test-only').digest('hex');
+  const { redis: connection } = await import('../src/services/redis.js');
+  t.after(() => connection?.disconnect());
+  const { workRpc } = await import('../src/modules/mcp/work.js');
+  const id = 'f0752a44-b235-4492-a704-a24a95ac36cb';
+  const args = { requestId: id, id, progress: 50 };
+  const auth = { access: { state: 'READ_ONLY' } };
+  const run = (a, redis) => workRpc({ body: call('update_task', a) }, auth, redis);
+  for (const a of [{ ...args, id: '../' }, { ...args, tenantId: id }, { ...args, progress: 101 }, { id }])
+    assert.equal((await run(a)).error.code, -32602);
+  assert.match((await run(args)).result.content[0].text, /read-only/);
+  auth.access.state = 'ACTIVE';
+  auth.grants = new Map();
+  const denied = await run(args, { set: async () => 'OK' });
+  assert.match(denied.result.content[0].text, /FORBIDDEN/);
+  const duplicate = await run(args, { set: async (...params) => { assert.equal(params.at(-1), 'NX'); return null; } });
+  assert.match(duplicate.result.content[0].text, /Already attempted/);
+  const list = await workRpc({ body: { jsonrpc: '2.0', id: 1, method: 'tools/list' } }, auth);
+  assert.equal(list.result.tools.length, 16);
+  assert.ok(list.result.tools.every(t => t.annotations.readOnlyHint || t.inputSchema.required.includes('requestId')));
 });
