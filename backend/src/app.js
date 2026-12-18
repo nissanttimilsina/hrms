@@ -1,3 +1,4 @@
+import { mcpRouter } from './modules/mcp/index.js';
 import express from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
@@ -24,7 +25,9 @@ export function createApp() {
   app.set('trust proxy', env.TRUST_PROXY);
 
   app.use(requestId);
-  app.use(pinoHttp({ logger, genReqId: (req) => req.id, autoLogging: { ignore: (req) => req.url.startsWith('/health') } }));
+  const logHttp = pinoHttp({ logger, genReqId: (req) => req.id, autoLogging: { ignore: (req) => req.url.startsWith('/health') } });
+  // OAuth redirects carry short-lived codes. Never serialize their headers.
+  app.use((req, res, next) => req.path.startsWith('/api/v1/auth/mcp/') ? next() : logHttp(req, res, next));
   app.use(helmet({
     contentSecurityPolicy: { directives: { defaultSrc: ["'none'"], frameAncestors: ["'none'"] } },
     crossOriginResourcePolicy: { policy: 'same-site' },
@@ -44,6 +47,14 @@ export function createApp() {
   app.use('/api/v1/integrations/github/webhook', express.raw({ type: '*/*', limit: '10mb' }));
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
+  if (process.env.MEROJODI_MCP_ENABLED === 'true') {
+    const mcp = mcpRouter(apiLimiter);
+    app.use((req, res, next) => {
+      if (req.path === '/api/v1/mcp' || req.path.startsWith('/api/v1/auth/mcp/') ||
+          req.path.startsWith('/.well-known/oauth-')) return mcp(req, res, next);
+      return next();
+    });
+  }
 
   // ------------------------------------------------------------------ health
   app.get('/health/live', (_req, res) => res.json({ status: 'ok' }));
