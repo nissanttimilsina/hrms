@@ -1,31 +1,156 @@
-import { ForYou } from './ForYou.jsx';
+import { useForYou } from './ForYou.jsx';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
-import { AlertTriangle, CalendarDays, CheckCircle2, ChevronRight, ClipboardList, FileSignature, FileText, ListTodo, MessageSquareQuote, Plus, Receipt, Send, Users, Wallet } from 'lucide-react';
+import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, PieChart, Pie, Cell } from 'recharts';
+import { AlertTriangle, ArrowRight, CalendarDays, CheckCircle2, ChevronRight, CircleSlash, ClipboardList, Clock3, FileSignature, FileText, ListTodo, MessageSquareQuote, Plus, Receipt, Send, UserCheck, Users, UserX, Wallet } from 'lucide-react';
 import { Card, CardBody, CardHeader, Skeleton, EmptyState, Badge, Button, cn } from '@hrms/shared-ui';
-import { api, useAuth, PageHeader, dt, todayKtm, addDays } from '../lib.jsx';
+import { api, useAuth, dt, todayKtm, addDays } from '../lib.jsx';
 import { ClockWidget } from './Time.jsx';
 import { StatusPill, PriorityFlag, ProgressBar, DueLabel, Stars, ScoreRing } from './Work.jsx';
 import { ExpensesCard } from './Expenses.jsx';
 import { usePendingLetters } from './Letters.jsx';
 
-const Tile = ({ label, value, hint, to, tone, icon: Icon }) => {
+const TONE = {
+  brand: { chip: 'bg-brand-50 text-brand-600', bar: 'bg-brand-500' },
+  danger: { chip: 'bg-danger-50 text-danger-600', bar: 'bg-danger-600', value: 'text-danger-600' },
+  warning: { chip: 'bg-warning-50 text-warning-600', bar: 'bg-warning-600', value: 'text-warning-700' },
+  success: { chip: 'bg-success-50 text-success-600', bar: 'bg-success-600' },
+};
+
+/** A number with a label. Coloured accents only light up when the number needs action (above zero). */
+const Tile = ({ label, value, hint, to, tone = 'brand', icon: Icon }) => {
+  const t = TONE[tone] ?? TONE.brand;
+  const hot = typeof value === 'number' && value > 0;
   const body = (
-    <Card className={cn('h-full p-4 transition-colors', to && 'hover:border-brand-500')}>
+    <Card className={cn('relative h-full overflow-hidden p-4 transition duration-150', to && 'hover:-translate-y-0.5 hover:border-line-strong hover:shadow-pop')}>
+      {hot && t.value && <span aria-hidden="true" className={cn('absolute inset-x-0 top-0 h-0.5', t.bar)} />}
       <div className="flex items-start justify-between gap-2">
-        <p className="text-xs font-medium text-ink-500">{label}</p>
-        {Icon && <Icon className={cn('size-4', tone === 'danger' ? 'text-danger-600' : tone === 'warning' ? 'text-warning-600' : tone === 'success' ? 'text-success-600' : 'text-ink-400')} />}
+        <p className="text-[13px] font-medium leading-snug text-ink-500">{label}</p>
+        {Icon && <span className={cn('grid size-8 shrink-0 place-items-center rounded-lg', t.chip)}><Icon className="size-4" /></span>}
       </div>
-      <p className={cn('mt-1.5 text-2xl font-semibold tabular-nums text-ink-900', tone === 'danger' && value > 0 && 'text-danger-600', tone === 'warning' && value > 0 && 'text-warning-700')}>{value}</p>
-      {hint && <p className="mt-0.5 text-xs text-ink-500">{hint}</p>}
+      <p className={cn('mt-2 text-[28px] font-semibold leading-none tracking-tight tabular-nums text-ink-900', hot && t.value)}>{value}</p>
+      {hint && <p className="mt-2 text-xs text-ink-500">{hint}</p>}
     </Card>
   );
-  return to ? <Link to={to} className="block">{body}</Link> : body;
+  return to ? <Link to={to} className="block rounded-lg">{body}</Link> : body;
 };
-const SectionTitle = ({ children, action }) => (
-  <div className="mb-3 flex items-end justify-between gap-3"><h2 className="text-base font-semibold text-ink-900">{children}</h2>{action}</div>
+const SectionTitle = ({ children, description, action }) => (
+  <div className="mb-3 flex items-end justify-between gap-3">
+    <div><h2 className="text-base font-semibold text-ink-900">{children}</h2>{description && <p className="mt-0.5 text-sm text-ink-500">{description}</p>}</div>
+    {action}
+  </div>
 );
+const CardLink = ({ to, children }) => <Link to={to} className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-sm font-medium text-brand-700 hover:underline">{children}<ChevronRight className="size-4" /></Link>;
+
+const AVATAR = ['bg-brand-50 text-brand-700', 'bg-success-50 text-success-700', 'bg-warning-50 text-warning-700', 'bg-info-50 text-info-600', 'bg-danger-50 text-danger-700'];
+const Initials = ({ name = '' }) => {
+  const parts = name.trim().split(/\s+/);
+  const ini = ((parts[0]?.[0] ?? '') + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase() || '?';
+  const tone = AVATAR[[...name].reduce((s, ch) => s + ch.charCodeAt(0), 0) % AVATAR.length];
+  return <span aria-hidden="true" className={cn('grid size-9 shrink-0 place-items-center rounded-full text-xs font-semibold', tone)}>{ini}</span>;
+};
+
+/** Approvals and hand-offs waiting for this person, shown as links in the welcome banner. */
+function useWaiting(d) {
+  const a = useAuth();
+  const canExpenses = a.feature('expenses') && a.can('expenses:approve');
+  const canLetters = a.can('letters:approve');
+  const { data: ex } = useQuery({ queryKey: ['expense-summary'], queryFn: () => api.get('/expenses/summary'), enabled: canExpenses, retry: false });
+  const { data: letters } = usePendingLetters(canLetters);
+  return [
+    d?.pendingLeave > 0 && { key: 'leave', value: d.pendingLeave, label: d.pendingLeave === 1 ? 'leave request to approve' : 'leave requests to approve', to: '/leave/approvals', icon: CalendarDays },
+    d?.pendingCorrections > 0 && { key: 'corr', value: d.pendingCorrections, label: d.pendingCorrections === 1 ? 'attendance correction' : 'attendance corrections', to: '/leave/approvals', icon: Clock3 },
+    canExpenses && ex?.queue > 0 && { key: 'ex', value: ex.queue, label: ex.queue === 1 ? 'expense claim to approve' : 'expense claims to approve', to: '/expenses', icon: Receipt },
+    canExpenses && ex?.toPay > 0 && { key: 'pay', value: ex.toPay, label: ex.toPay === 1 ? 'approved claim to pay' : 'approved claims to pay', to: '/expenses', icon: Wallet },
+    canLetters && letters?.length > 0 && { key: 'lt', value: letters.length, label: letters.length === 1 ? 'letter to issue' : 'letters to issue', to: '/letters', icon: FileSignature },
+  ].filter(Boolean);
+}
+
+function Welcome({ greeting, name, date, summary, actions, waiting, tasks }) {
+  return (
+    <section className="relative overflow-hidden rounded-xl bg-gradient-to-br from-brand-600 via-brand-700 to-brand-900 px-5 py-6 text-white shadow-pop sm:px-8 sm:py-7">
+      <span aria-hidden="true" className="pointer-events-none absolute -right-16 -top-24 size-72 rounded-full bg-white/10" />
+      <span aria-hidden="true" className="pointer-events-none absolute -bottom-32 right-40 size-64 rounded-full bg-white/5" />
+      <div className="relative flex flex-wrap items-start justify-between gap-5">
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-white/70">{date}</p>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-white sm:text-[28px]">{greeting}, {name}</h1>
+          {summary && <p className="mt-1.5 max-w-xl text-sm text-white/85">{summary}</p>}
+        </div>
+        {actions.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {actions.map((x) => (
+              <button key={x.label} type="button" onClick={x.onClick} className={cn('inline-flex h-9 items-center gap-2 rounded-md px-3.5 text-sm font-medium transition-colors', x.primary ? 'bg-white text-brand-700 shadow-card hover:bg-brand-50' : 'bg-white/10 text-white ring-1 ring-white/25 hover:bg-white/20')}>
+                <x.icon className="size-4" />{x.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      {(waiting.length > 0 || tasks.length > 0) && (
+        <div className="relative mt-6 border-t border-white/15 pt-4">
+          <p className="mb-2.5 text-xs font-medium text-white/70">Waiting for you</p>
+          <div className="flex flex-wrap gap-2">
+            {waiting.map((w) => (
+              <Link key={w.key} to={w.to} className="group inline-flex items-center gap-2 rounded-full bg-white/10 py-1.5 pl-1.5 pr-3 text-sm ring-1 ring-white/20 transition-colors hover:bg-white/20">
+                <span className="grid h-6 min-w-6 place-items-center rounded-full bg-white px-1.5 text-xs font-semibold tabular-nums text-brand-700">{w.value}</span>
+                <span>{w.label}</span>
+                <ArrowRight className="size-3.5 text-white/70 transition-transform group-hover:translate-x-0.5" />
+              </Link>
+            ))}
+            {tasks.map((x) => (
+              <Link key={x.to + x.text} to={x.to} className="group inline-flex items-center gap-2 rounded-full bg-white/10 py-1.5 pl-1.5 pr-3 text-sm ring-1 ring-white/20 transition-colors hover:bg-white/20">
+                <span className="grid size-6 place-items-center rounded-full bg-white text-brand-700"><x.icon className="size-3.5" /></span>
+                <span>{x.text}</span>
+                <ArrowRight className="size-3.5 text-white/70 transition-transform group-hover:translate-x-0.5" />
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+const STATUS_COLORS = [['TODO', 'To do', '#94a3b8'], ['IN_PROGRESS', 'In progress', '#3a6ff2'], ['IN_REVIEW', 'In review', '#c2560c'], ['BLOCKED', 'Blocked', '#d1293d'], ['DONE', 'Done', '#0f8a4f']];
+
+/** Team tasks by status, as a donut with a legend. */
+function TaskHealth({ sum }) {
+  if (!sum) return <Skeleton className="h-56" />;
+  const rows = STATUS_COLORS.map(([k, label, fill]) => ({ k, label, fill, value: sum.byStatus?.[k] ?? 0 }));
+  const total = rows.reduce((s, r) => s + r.value, 0);
+  return (
+    <Card>
+      <CardHeader title="Task health" description="Team tasks by status" actions={<CardLink to="/tasks?view=team">Board</CardLink>} />
+      {!total ? <EmptyState className="py-8" icon={<ListTodo className="size-5" />} title="No team tasks yet" /> : (
+        <CardBody className="flex items-center gap-5">
+          <div className="relative size-32 shrink-0">
+            <ResponsiveContainer>
+              <PieChart>
+                <Pie data={rows.filter((r) => r.value)} dataKey="value" nameKey="label" innerRadius="70%" outerRadius="100%" paddingAngle={2} stroke="none" isAnimationActive={false}>
+                  {rows.filter((r) => r.value).map((r) => <Cell key={r.k} fill={r.fill} />)}
+                </Pie>
+              </PieChart>
+            </ResponsiveContainer>
+            <div className="pointer-events-none absolute inset-0 grid place-items-center text-center">
+              <div><p className="text-xl font-semibold leading-none tabular-nums text-ink-900">{sum.open}</p><p className="mt-1 text-[11px] text-ink-500">open</p></div>
+            </div>
+          </div>
+          <ul className="min-w-0 flex-1 space-y-2 text-sm">
+            {rows.map((r) => (
+              <li key={r.k} className="flex items-center gap-2">
+                <span className="size-2.5 shrink-0 rounded-full" style={{ background: r.fill }} />
+                <span className="flex-1 truncate text-ink-700">{r.label}</span>
+                <span className="font-medium tabular-nums text-ink-900">{r.value}</span>
+                <span className="w-9 text-right text-xs tabular-nums text-ink-400">{Math.round((r.value / total) * 100)}%</span>
+              </li>
+            ))}
+          </ul>
+        </CardBody>
+      )}
+    </Card>
+  );
+}
 
 function TodayReport() {
   const nav = useNavigate();
@@ -68,7 +193,7 @@ function UpNext() {
                   <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1"><StatusPill value={t.status} /><PriorityFlag value={t.priority} />{t.project && <span className="flex items-center gap-1 text-xs text-ink-500"><span className="size-1.5 rounded-full" style={{ background: t.project.color }} />{t.project.name}</span>}</div>
                 </div>
                 <div className="hidden w-28 shrink-0 sm:block"><ProgressBar value={t.progress} /><p className="mt-1 text-right text-[11px] tabular-nums text-ink-500">{t.progress}%</p></div>
-                <div className="w-28 shrink-0 text-right"><DueLabel task={t} /></div>
+                <div className="w-28 shrink-0 text-right [&>span]:whitespace-normal"><DueLabel task={t} /></div>
               </button>
             </li>
           ))}
@@ -125,27 +250,6 @@ function LeaveCard() {
   );
 }
 
-/** Requests from employees that wait for this person: expense claims and letters. Hidden when there is nothing to show. */
-function WaitingForYou() {
-  const a = useAuth();
-  const canExpenses = a.feature('expenses') && a.can('expenses:approve');
-  const canLetters = a.can('letters:approve');
-  const { data: ex } = useQuery({ queryKey: ['expense-summary'], queryFn: () => api.get('/expenses/summary'), enabled: canExpenses, retry: false });
-  const { data: letters } = usePendingLetters(canLetters);
-  const tiles = [
-    canExpenses && ex?.queue > 0 && <Tile key="ex" label="Expense claims to approve" value={ex.queue} to="/expenses" icon={Receipt} tone="warning" />,
-    canExpenses && ex?.toPay > 0 && <Tile key="pay" label="Approved claims to pay" value={ex.toPay} to="/expenses" icon={Wallet} tone="warning" />,
-    canLetters && letters?.length > 0 && <Tile key="lt" label="Letters to issue" value={letters.length} to="/letters" icon={FileSignature} tone="warning" />,
-  ].filter(Boolean);
-  if (!tiles.length) return null;
-  return (
-    <section>
-      <SectionTitle>Waiting for you</SectionTitle>
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">{tiles}</div>
-    </section>
-  );
-}
-
 function TeamSection({ canReview }) {
   const nav = useNavigate();
   const { data: sum } = useQuery({ queryKey: ['tasks-summary', 'team'], queryFn: () => api.get('/tasks/summary?view=team') });
@@ -153,46 +257,62 @@ function TeamSection({ canReview }) {
   const { data: queue } = useQuery({ queryKey: ['dash-review'], queryFn: () => api.list('/work-reports?status=SUBMITTED&pageSize=5'), enabled: canReview });
   const { data: missing } = useQuery({ queryKey: ['missing-reports'], queryFn: () => api.get('/work-reports/missing'), enabled: canReview, retry: false });
   const td = todayKtm();
-  const needs = (attention ?? []).filter((t) => t.status === 'BLOCKED' || (t.dueOn && t.dueOn <= td)).slice(0, 6);
+  const urgent = (attention ?? []).filter((t) => t.status === 'BLOCKED' || (t.dueOn && t.dueOn <= td));
+  const needs = urgent.slice(0, 7);
   return (
     <section>
-      <SectionTitle action={<Link to="/tasks" className="text-sm font-medium text-brand-700 hover:underline">Team tasks</Link>}>Your team</SectionTitle>
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+      <SectionTitle description="Tasks and daily reports from the people you manage" action={<CardLink to="/tasks">Team tasks</CardLink>}>Your team</SectionTitle>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         {canReview && <Tile label="Reports to review" value={queue?.meta?.total ?? '…'} to="/work-reports" icon={ClipboardList} tone="warning" />}
         {canReview && <Tile label="No report today" value={missing?.employees.length ?? '…'} hint="At work, not reported" to="/work-reports" icon={FileText} />}
-        <Tile label="Overdue tasks" value={sum?.overdue ?? '…'} to="/tasks?view=team" icon={AlertTriangle} tone="danger" />
-        <Tile label="Blocked" value={sum?.byStatus.BLOCKED ?? '…'} to="/tasks?view=team" icon={AlertTriangle} tone="danger" />
+        <Tile label="Overdue tasks" value={sum?.overdue ?? '…'} hint={sum ? `${sum.dueToday} more due today` : undefined} to="/tasks?view=team" icon={AlertTriangle} tone="danger" />
+        <Tile label="Blocked" value={sum?.byStatus.BLOCKED ?? '…'} hint={sum ? `${sum.byStatus.IN_REVIEW} in review` : undefined} to="/tasks?view=team" icon={CircleSlash} tone="danger" />
         <Tile label="Done this week" value={sum?.doneThisWeek ?? '…'} hint={sum ? `${sum.open} still open` : undefined} to="/performance" icon={CheckCircle2} tone="success" />
       </div>
-      <div className="mt-4 grid grid-cols-1 [&>*]:min-w-0 gap-4 lg:grid-cols-[1.4fr_1fr]">
-        <Card>
-          <CardHeader title="Needs attention" description="Blocked, overdue or due today" />
-          {!attention ? <CardBody><Skeleton className="h-32" /></CardBody> : !needs.length ? <EmptyState icon={<CheckCircle2 className="size-5" />} title="Nothing urgent" description="No blocked or overdue tasks in your team." /> : (
-            <ul className="divide-y divide-line">
-              {needs.map((t) => (
-                <li key={t.id}><button type="button" onClick={() => nav(`/tasks/${t.id}`)} className="flex w-full items-center gap-3 px-5 py-3 text-left hover:bg-subtle">
-                  <div className="min-w-0 flex-1"><p className="truncate text-sm font-medium">{t.title}</p><p className="text-xs text-ink-500">{t.assignee.name} · {t.key}</p></div>
-                  <StatusPill value={t.status} /><div className="w-28 text-right"><DueLabel task={t} short /></div>
-                </button></li>
-              ))}
-            </ul>
-          )}
-        </Card>
-        {canReview && (
-          <Card>
-            <CardHeader title="Waiting for your review" actions={<Link to="/work-reports" className="text-sm font-medium text-brand-700 hover:underline">All</Link>} />
-            {!queue ? <CardBody><Skeleton className="h-32" /></CardBody> : !queue.data.length ? <EmptyState icon={<CheckCircle2 className="size-5" />} title="All caught up" /> : (
-              <ul className="divide-y divide-line">
-                {queue.data.map((r) => (
-                  <li key={r.id}><button type="button" onClick={() => nav(`/work-reports/${r.id}`)} className="flex w-full items-center gap-3 px-5 py-3 text-left hover:bg-subtle">
-                    <div className="min-w-0 flex-1"><p className="text-sm font-medium">{r.employee.name}</p><p className="truncate text-xs text-ink-500">{dt(r.date)} · {r.summary || r.items.map((i) => i.description).join(', ')}</p></div>
-                    <span className="text-xs tabular-nums text-ink-500">{r.hours} h</span><ChevronRight className="size-4 text-ink-400" />
+      <div className="mt-4 grid grid-cols-1 [&>*]:min-w-0 gap-4 lg:grid-cols-[1.6fr_1fr]">
+        <Card className="flex flex-col">
+          <CardHeader title="Needs attention" description="Blocked, overdue or due today, oldest first" />
+          {!attention ? <CardBody><Skeleton className="h-32" /></CardBody> : !needs.length ? <EmptyState className="flex-1" icon={<CheckCircle2 className="size-5" />} title="Nothing urgent" description="No blocked or overdue tasks in your team." /> : (
+            <>
+              <ul className="flex-1 divide-y divide-line">
+                {needs.map((t) => (
+                  <li key={t.id}><button type="button" onClick={() => nav(`/tasks/${t.id}`)} className="flex w-full items-center gap-3 px-5 py-3 text-left transition-colors hover:bg-subtle">
+                    <Initials name={t.assignee?.name} />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium text-ink-900">{t.title}</p>
+                      <p className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-ink-500">
+                        <span className="truncate">{t.assignee?.name}</span><span className="text-ink-400">·</span><span className="shrink-0">{t.key}</span>
+                        {t.project && <><span className="text-ink-400">·</span><span className="size-1.5 shrink-0 rounded-full" style={{ background: t.project.color }} /><span className="truncate">{t.project.name}</span></>}
+                      </p>
+                    </div>
+                    <div className="hidden sm:block"><StatusPill value={t.status} /></div>
+                    <div className="w-20 shrink-0 text-right"><DueLabel task={t} short /></div>
                   </button></li>
                 ))}
               </ul>
-            )}
-          </Card>
-        )}
+              {urgent.length > needs.length && <Link to="/tasks?view=team" className="block border-t border-line px-5 py-3 text-center text-sm font-medium text-brand-700 hover:bg-subtle">See all team tasks</Link>}
+            </>
+          )}
+        </Card>
+        <div className="flex flex-col gap-4">
+          <TaskHealth sum={sum} />
+          {canReview && (
+            <Card>
+              <CardHeader title="Waiting for your review" description="Submitted daily reports" actions={<CardLink to="/work-reports">All</CardLink>} />
+              {!queue ? <CardBody><Skeleton className="h-24" /></CardBody> : !queue.data.length ? <EmptyState className="py-8" icon={<CheckCircle2 className="size-5" />} title="All caught up" description="No reports waiting." /> : (
+                <ul className="divide-y divide-line">
+                  {queue.data.map((r) => (
+                    <li key={r.id}><button type="button" onClick={() => nav(`/work-reports/${r.id}`)} className="flex w-full items-center gap-3 px-5 py-3 text-left transition-colors hover:bg-subtle">
+                      <Initials name={r.employee.name} />
+                      <div className="min-w-0 flex-1"><p className="text-sm font-medium text-ink-900">{r.employee.name}</p><p className="truncate text-xs text-ink-500">{dt(r.date)} · {r.summary || r.items.map((i) => i.description).join(', ')}</p></div>
+                      <span className="text-xs tabular-nums text-ink-500">{r.hours} h</span><ChevronRight className="size-4 text-ink-400" />
+                    </button></li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+          )}
+        </div>
       </div>
     </section>
   );
@@ -210,17 +330,28 @@ export function Dashboard() {
   const canReview = a.can('work_reports:approve');
   const wideStaff = a.wide('employees:view');
   const { data: mine } = useQuery({ queryKey: ['tasks-summary', 'mine'], queryFn: () => api.get('/tasks/summary?view=mine'), enabled: tasksOn && !!me });
+  const { data: team } = useQuery({ queryKey: ['tasks-summary', 'team'], queryFn: () => api.get('/tasks/summary?view=team'), enabled: isManager });
+  const waiting = useWaiting(d);
+  const forYou = useForYou();
+  const actions = [
+    tasksOn && me && a.can('work_reports:create') && { label: 'Daily report', icon: Send, onClick: () => nav('/my-work/report') },
+    a.feature('leave') && me && { label: 'Apply for leave', icon: CalendarDays, onClick: () => nav('/me/leave') },
+    tasksOn && a.can('tasks:create') && { label: 'New task', icon: Plus, onClick: () => nav('/tasks?new=1'), primary: true },
+  ].filter(Boolean);
+  // One plain sentence built only from numbers on this page.
+  const waitingCount = waiting.reduce((s, w) => s + w.value, 0) + forYou.reduce((s, x) => s + Number(x.text.match(/^\d+/)?.[0] ?? 1), 0);
+  const parts = [];
+  if (waitingCount) parts.push(`${waitingCount} item${waitingCount === 1 ? ' is' : 's are'} waiting for you`);
+  if (mine?.dueToday) parts.push(`${mine.dueToday} of your tasks ${mine.dueToday === 1 ? 'is' : 'are'} due today`);
+  if (team?.overdue) parts.push(`your team has ${team.overdue} overdue task${team.overdue === 1 ? '' : 's'}`);
+  const joined = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0];
+  const summary = joined ? `${joined[0].toUpperCase()}${joined.slice(1)}.` : (team || mine) ? 'Nothing needs your attention right now.' : '';
+  const date = d ? `${dt(d.today)} · ${d.todayBS} BS` : dt(todayKtm());
   return (
     <>
-      <PageHeader title={`${greeting}, ${a.me.user.fullName.split(' ')[0]}`} description={d ? `${dt(d.today)} · ${d.todayBS} BS` : ''}
-        actions={<>
-          {tasksOn && me && a.can('work_reports:create') && <Button variant="secondary" onClick={() => nav('/my-work/report')}><Send className="size-4" />Daily report</Button>}
-          {a.feature('leave') && me && <Button variant="secondary" onClick={() => nav('/me/leave')}><CalendarDays className="size-4" />Apply for leave</Button>}
-          {tasksOn && a.can('tasks:create') && <Button onClick={() => nav('/tasks?new=1')}><Plus className="size-4" />New task</Button>}
-        </>} />
+      <div className="mb-8"><Welcome greeting={greeting} name={a.me.user.fullName.split(' ')[0]} date={date} summary={summary} actions={actions} waiting={waiting} tasks={forYou} /></div>
 
       <div className="space-y-8">
-        <ForYou />
         {me && (
           <section className="space-y-4">
             <div className={cn('grid grid-cols-1 [&>*]:min-w-0 gap-4', tasksOn ? 'lg:grid-cols-[1.25fr_1fr_1.25fr]' : '')}>
@@ -249,19 +380,16 @@ export function Dashboard() {
           </section>
         )}
 
-        <WaitingForYou />
-
         {isManager && <TeamSection canReview={canReview} />}
 
         {isPending ? <Skeleton className="h-64" /> : (
           <section>
-            {((wideStaff && d.headcount) || d.attendanceToday) && <SectionTitle>Today at work</SectionTitle>}
+            {((wideStaff && d.headcount) || d.attendanceToday) && <SectionTitle description="Attendance and people across the company">Today at work</SectionTitle>}
             {((wideStaff && d.headcount) || d.attendanceToday) && (
-              <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
+              <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-3">
                 {wideStaff && d.headcount && <Tile label="Employees" value={d.headcount.total} hint={`${d.headcount.joinedThisMonth} joined in 30 days`} to="/employees" icon={Users} />}
-                {d.attendanceToday && <Tile label="Present today" value={`${d.attendanceToday.present} / ${d.attendanceToday.total}`} hint={`${d.attendanceToday.late} late`} to="/attendance" />}
-                {d.attendanceToday && <Tile label="On leave · not in" value={`${d.attendanceToday.onLeave} · ${d.attendanceToday.notIn}`} to="/attendance" />}
-                {d.pendingLeave != null && <Tile label="Leave to approve" value={d.pendingLeave} hint={d.pendingCorrections ? `${d.pendingCorrections} attendance corrections` : undefined} to="/leave/approvals" tone="warning" />}
+                {d.attendanceToday && <Tile label="Present today" value={`${d.attendanceToday.present} / ${d.attendanceToday.total}`} hint={`${d.attendanceToday.late} late`} to="/attendance" icon={UserCheck} tone="success" />}
+                {d.attendanceToday && <Tile label="On leave · not in" value={`${d.attendanceToday.onLeave} · ${d.attendanceToday.notIn}`} to="/attendance" icon={UserX} />}
               </div>
             )}
             <div className="grid grid-cols-1 [&>*]:min-w-0 gap-4 lg:grid-cols-3">
