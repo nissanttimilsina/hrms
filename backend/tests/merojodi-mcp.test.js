@@ -93,3 +93,82 @@ test('management rejects route injection, read-only writes and duplicate request
   assert.equal(list.result.tools.length, 16);
   assert.ok(list.result.tools.every(t => t.annotations.readOnlyHint || t.inputSchema.required.includes('requestId')));
 });
+
+function harness(opts = {}) {
+  const work = 'work' in opts ? opts.work : async (_, u) => ({ managed: u.work });
+  const handlers = new Map(), db = new Map(), cookies = { hrms_rt: 'test-only' };
+  const router = { get: (p, f) => handlers.set('GET ' + p, f), post: (p, f) => handlers.set('POST ' + p, f), all() {} };
+  const redis = { get: k => db.get(k) ?? null, set: (k, v) => db.set(k, v),
+    call(cmd, k) { assert.equal(cmd, 'GETDEL'); const v = this.get(k); db.delete(k); return v; } };
+  routes(router, { redis, work, session: c => c === 'test-only' && { userId: 'A' }, read: () => sample });
+  async function request(path, body, headers = {}, method = 'POST') {
+    const res = { statusCode: 200, headers: {}, set(k, v) { this.headers[k] = v; return this; }, type() { return this; },
+      status(n) { this.statusCode = n; return this; }, json(v) { this.value = v; }, send(v) { this.value = v; },
+      sendStatus(n) { this.statusCode = n; }, cookie(k, v) { cookies[k] = v; },
+      redirect(n, url) { this.statusCode = n; this.url = new URL(url); } };
+    await handlers.get(method + ' ' + path)({ hostname: new URL(origin).hostname, body, query: body, cookies, get: k => headers[k], is: () => true }, res);
+    return res;
+  }
+  return { request, db };
+}
+
+test('Claude connector: DCR, optional resource, consent choice and scope on refresh', async () => {
+  const { request } = harness();
+  const claude = 'https://claude.ai/api/mcp/auth_callback';
+  for (const uris of [[claude, redirect_uri], [claude, claude], ['https://claude.ai/evil'], []])
+    assert.equal((await request(root + 'register', { redirect_uris: uris })).statusCode, 400);
+  const reg = await request(root + 'register', { redirect_uris: [claude], token_endpoint_auth_method: 'none' });
+  assert.equal(reg.statusCode, 201);
+  const { client_id } = reg.value;
+  const code_verifier = 'y'.repeat(64);
+  // Claude asks for the scope from WWW-Authenticate plus offline_access, and may omit resource.
+  const q = { client_id, state: 's', redirect_uri: claude, response_type: 'code', code_challenge_method: 'S256',
+    scope: 'merojodi.read offline_access', code_challenge: createHash('sha256').update(code_verifier).digest('base64url') };
+  assert.equal((await request(root + 'authorize', { ...q, redirect_uri }, {}, 'GET')).statusCode, 400);
+  assert.equal((await request(root + 'authorize', { ...q, resource: 'https://example.org/mcp' }, {}, 'GET')).statusCode, 400);
+  const consent = async decision => {
+    const page = await request(root + 'authorize', q, {}, 'GET');
+    assert.match(page.value, /to Claude\?/);
+    assert.match(page.value, /value="manage"/);
+    assert.match(page.headers['Content-Security-Policy'], /form-action 'self' https:\/\/claude\.ai$/);
+    const ticket = page.value.match(/name="ticket" value="([^"]+)"/)[1];
+    const back = await request(root + 'authorize', { ticket, decision }, { origin });
+    assert.equal(back.url.origin + back.url.pathname, claude);
+    assert.equal(back.url.searchParams.get('iss'), origin);
+    return back.url.searchParams.get('code');
+  };
+  const exchange = async code => (await request(root + 'token', { client_id, code, code_verifier, redirect_uri: claude, grant_type: 'authorization_code' })).value;
+  const managed = await exchange(await consent('manage'));
+  assert.equal(managed.scope, 'hrms.manage');
+  const mcp = await request('/api/v1/mcp', call('tasks'), { authorization: 'Bearer ' + managed.access_token, origin: 'https://claude.ai' });
+  assert.equal(mcp.value.managed, true);
+  const refreshed = await request(root + 'token', { client_id, grant_type: 'refresh_token', refresh_token: managed.refresh_token, scope: 'merojodi.read offline_access' });
+  assert.equal(refreshed.value.scope, 'hrms.manage');
+  const readOnly = await exchange(await consent('allow'));
+  assert.equal(readOnly.scope, 'merojodi.read');
+  assert.equal((await request(root + 'token', { client_id, grant_type: 'refresh_token', refresh_token: readOnly.refresh_token, scope: 'hrms.manage' })).statusCode, 400);
+  const denied = await request('/api/v1/mcp', call('tasks'), { authorization: 'Bearer ' + readOnly.access_token });
+  assert.equal(denied.value.error.code, -32602);
+  // A code issued for Claude cannot be redeemed with the ChatGPT callback.
+  const code = await consent('allow');
+  assert.equal((await request(root + 'token', { client_id, code, code_verifier, redirect_uri, grant_type: 'authorization_code' })).statusCode, 400);
+});
+
+test('Claude without work tools sees read-only consent; old ChatGPT clients keep working', async () => {
+  const { request, db } = harness({ work: undefined });
+  const { client_id } = (await request(root + 'register', { redirect_uris: ['https://claude.ai/api/mcp/auth_callback'] })).value;
+  const page = await request(root + 'authorize', { client_id, state: 's', redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+    response_type: 'code', code_challenge_method: 'S256', code_challenge: 'z'.repeat(43) }, {}, 'GET');
+  assert.doesNotMatch(page.value, /value="manage"/);
+  const ticket = page.value.match(/name="ticket" value="([^"]+)"/)[1];
+  const forged = await request(root + 'authorize', { ticket, decision: 'manage' }, { origin });
+  assert.equal(forged.url.searchParams.get('error'), 'access_denied');
+  // Registrations stored before this change hold a single redirect.
+  const legacy = (await request(root + 'register', { redirect_uris: [redirect_uri] })).value.client_id;
+  const stored = [...db.keys()].find(k => db.get(k) === JSON.stringify({ redirects: [redirect_uri] }));
+  db.set(stored, JSON.stringify({ redirect: redirect_uri }));
+  const legacyPage = await request(root + 'authorize', { client_id: legacy, resource, state: 's', redirect_uri, response_type: 'code',
+    code_challenge_method: 'S256', code_challenge: 'z'.repeat(43) }, {}, 'GET');
+  assert.match(legacyPage.value, /to ChatGPT\?/);
+  assert.match(legacyPage.headers['Content-Security-Policy'], /form-action 'self' https:\/\/chatgpt\.com$/);
+});

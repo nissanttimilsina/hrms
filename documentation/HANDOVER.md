@@ -482,6 +482,11 @@ The owner asked to "complete all the roadmap things" from the website, in this o
   - Each punch is processed in its own savepoint: first in and last out, and a double tap within 2 minutes is ignored.
   - Offline alerts and log retention run in `biometric/monitor.js`.
   - Tested only with simulated terminals.
+- **MCP connector (ChatGPT and Claude):**
+  - `backend/src/modules/mcp/`, only on `lishnu.hrms.lishnutech.com`, enabled by `MEROJODI_MCP_ENABLED=true` (needs Redis). `HRMS_WORK_MCP_ENABLED=true` adds the 16 work-management tools (scope `hrms.manage`); otherwise only the MeroJodi read tools (`merojodi.read`).
+  - Stateless Streamable HTTP at `/api/v1/mcp`, OAuth 2.1 with PKCE S256, dynamic client registration, RFC 9728 and RFC 8414 metadata. The person must be signed in to HRMS in the same browser when they approve.
+  - Allowed callbacks: ChatGPT (`MEROJODI_MCP_REDIRECT` or the default) and Claude (`https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback`). Claude requests the scope from `WWW-Authenticate`, so for Claude the consent page offers both work management and read-only access.
+  - Add in Claude: Settings, Connectors, Add custom connector, URL `https://lishnu.hrms.lishnutech.com/api/v1/mcp`, no client ID or secret.
 - **Storage:** `STORAGE_DRIVER` is local disk (`/app/storage` volume) or S3-compatible (`@aws-sdk/client-s3`).
 - **DNS and TLS:** Cloudflare DNS. A wildcard certificate is issued by `infrastructure/vps/issue-cert.sh` using certbot's dns-cloudflare plugin.
 - **Scheduled jobs** (`jobs/worker.js`, Asia/Kathmandu time):
