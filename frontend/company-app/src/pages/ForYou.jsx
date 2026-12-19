@@ -4,8 +4,8 @@ import { ArrowRight, ClipboardCheck, ClipboardList, DoorOpen, MessageSquareQuote
 import { Card } from '@hrms/shared-ui';
 import { api, useAuth } from '../lib.jsx';
 
-/** Dashboard list of things waiting for this person across the HR modules. Hidden when there is nothing. */
-export function ForYou() {
+/** Things waiting for this person across the HR modules: [{ to, icon, text }]. */
+export function useForYou() {
   const a = useAuth();
   const me = a.employeeId;
   const on = (f, p) => a.feature(f) && (!p || a.can(p));
@@ -31,6 +31,12 @@ export function ForYou() {
   if (tr) items.push({ to: '/training?tab=requests', icon: GraduationCap, text: `${tr} training request${tr === 1 ? '' : 's'} to decide` });
   const iv = (interviews.data ?? []).filter((i) => !i.myFeedback && new Date(i.scheduledAt) < new Date(Date.now() + 86_400_000)).length;
   if (iv) items.push({ to: '/interviews', icon: CalendarClock, text: `${iv} interview${iv === 1 ? '' : 's'} today or due a scorecard` });
+  return items;
+}
+
+/** Dashboard list of the items above. Hidden when there is nothing. */
+export function ForYou() {
+  const items = useForYou();
   if (!items.length) return null;
   return (
     <Card>
