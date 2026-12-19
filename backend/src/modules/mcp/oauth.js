@@ -9,13 +9,22 @@ const random = () => randomBytes(32).toString('base64url');
 const digest = s => createHash('sha256').update(s).digest('base64url');
 const valid = s => typeof s === 'string' && /^[A-Za-z0-9_-]{43}$/.test(s);
 const key = (kind, token) => 'mcp:merojodi:v1:' + kind + ':' + digest(token);
+const chatgpt = 'https://chatgpt.com/connector_platform_oauth_redirect';
+// Hosted Claude apps (claude.ai, Desktop, mobile) use this public-client callback with DCR and PKCE.
+export const claude = ['https://claude.ai/api/mcp/auth_callback', 'https://claude.com/api/mcp/auth_callback'];
+const appName = uri => claude.includes(uri) ? 'Claude' : 'ChatGPT';
+// Clients registered before Claude support stored a single redirect.
+const registered = client => client?.redirects ?? (client?.redirect ? [client.redirect] : []);
 
 export function routes(router, { redis, session, read, work, callback }) {
   const manage = 'hrms.manage';
   const scopes = work ? [scope, manage] : [scope];
-  const redirect = callback || 'https://chatgpt.com/connector_platform_oauth_redirect';
-  if (redirect !== 'https://chatgpt.com/connector_platform_oauth_redirect' &&
+  const redirect = callback || chatgpt;
+  if (redirect !== chatgpt &&
       !/^https:\/\/chatgpt\.com\/connector\/oauth\/[A-Za-z0-9_-]+$/.test(redirect)) throw Error('Invalid MCP redirect');
+  const redirects = [redirect, ...claude];
+  // RFC 8707: clients should send resource; when omitted the only resource here is implied.
+  const forUs = r => r === undefined || r === resource;
   const save = async (kind, data, ttl) => {
     const token = random();
     await redis.set(key(kind, token), JSON.stringify(data), 'EX', ttl);
@@ -45,41 +54,52 @@ export function routes(router, { redis, session, read, work, callback }) {
   })));
   router.post(root + '/register', wrap(async (req, res) => {
     const uris = req.body?.redirect_uris;
-    if (!Array.isArray(uris) || uris.length !== 1 || uris[0] !== redirect)
+    if (!Array.isArray(uris) || uris.length < 1 || uris.length > claude.length || new Set(uris).size !== uris.length ||
+        uris.some(u => !redirects.includes(u)) || (uris.length > 1 && uris.some(u => !claude.includes(u))))
       return res.status(400).json({ error: 'invalid_redirect_uri' });
-    const client_id = await save('client', { redirect }, 365 * 86400);
+    const client_id = await save('client', { redirects: uris }, 365 * 86400);
     return res.status(201).json({ client_id, redirect_uris: uris, token_endpoint_auth_method: 'none',
       grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] });
   }));
   router.get(root + '/authorize', wrap(async (req, res) => {
     const q = req.query;
-    if (q.resource !== resource || q.redirect_uri !== redirect || q.response_type !== 'code' ||
+    const redirect = q.redirect_uri;
+    if (!forUs(q.resource) || !redirects.includes(redirect) || q.response_type !== 'code' ||
         q.code_challenge_method !== 'S256' || !valid(q.code_challenge) ||
         typeof q.state !== 'string' || !q.state || q.state.length > 4096 ||
         (q.scope && (typeof q.scope !== 'string' || q.scope.split(' ').some(s => ![...scopes, 'offline_access'].includes(s)))) ||
-        (await get('client', q.client_id))?.redirect !== redirect) return res.sendStatus(400);
-    const managing = !!work && !!q.scope?.split(' ').includes(manage);
+        !registered(await get('client', q.client_id)).includes(redirect)) return res.sendStatus(400);
+    const name = appName(redirect);
+    // Claude requests the scope named in WWW-Authenticate, so the person picks the access level here instead.
+    const choose = !!work && name === 'Claude';
+    const managing = !choose && !!work && !!q.scope?.split(' ').includes(manage);
     if (managing && q.scope.split(' ').includes(scope)) return res.sendStatus(400);
-    const ticket = await save('consent', { managing, client: q.client_id, challenge: q.code_challenge, state: q.state, redirect }, 300);
+    const ticket = await save('consent', { managing, choose, client: q.client_id, challenge: q.code_challenge, state: q.state, redirect }, 300);
     res.cookie('mcp_consent', digest(ticket), { path: root, secure: true, httpOnly: true, sameSite: 'strict', maxAge: 300000 });
-    res.set('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://chatgpt.com");
-    return res.type('html').send(`<!doctype html><title>Lishnu HRMS</title><h1>Connect ${managing ? 'all accessible HRMS projects' : 'MeroJodi'} to ChatGPT?</h1>
-      <p>Sign in to Lishnu HRMS in another tab first. ${managing ? 'Allow ChatGPT to read team performance and reports, create and edit projects, assign, comment on and review tasks, link pull requests, replace and submit your reports and review team reports. Changes are audited and can notify colleagues. This applies within your HRMS permissions' : 'Allow ChatGPT to read task titles, assignees, deadlines, statuses and progress visible to your current account'} for up to 7 days. Sign out of HRMS to disconnect.</p>
+    res.set('Content-Security-Policy', `default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' ${new URL(redirect).origin}`);
+    const manageText = `Allow ${name} to read team performance and reports, create and edit projects, assign, comment on and review tasks, link pull requests, replace and submit your reports and review team reports. Changes are audited and can notify colleagues. This applies within your HRMS permissions`;
+    const readText = `Allow ${name} to read task titles, assignees, deadlines, statuses and progress visible to your current account`;
+    const buttons = choose
+      ? '<button name="decision" value="manage">Allow work management</button> <button name="decision" value="allow">Allow read-only access</button>'
+      : `<button name="decision" value="allow">Allow ${managing ? 'work management' : 'read-only access'}</button>`;
+    return res.type('html').send(`<!doctype html><title>Lishnu HRMS</title><h1>Connect ${choose ? 'Lishnu HRMS' : managing ? 'all accessible HRMS projects' : 'MeroJodi'} to ${name}?</h1>
+      <p>Sign in to Lishnu HRMS in another tab first. ${choose ? `Work management: ${manageText}. Read-only: ${readText} in MeroJodi. Either choice lasts` : managing ? manageText : readText} for up to 7 days. Sign out of HRMS to disconnect.</p>
       <form method="post" action="${root}/authorize"><input type="hidden" name="ticket" value="${ticket}">
-      <button name="decision" value="allow">Allow ${managing ? 'work management' : 'read-only access'}</button> <button name="decision" value="deny">Cancel</button></form>`);
+      ${buttons} <button name="decision" value="deny">Cancel</button></form>`);
   }));
   router.post(root + '/authorize', wrap(async (req, res) => {
     const { ticket, decision } = req.body;
     if (req.get('origin') !== origin || !valid(ticket) || req.cookies.mcp_consent !== digest(ticket)) return res.sendStatus(403);
     const c = await get('consent', ticket, true);
-    if (!c || c.redirect !== redirect) return res.sendStatus(400);
-    const next = new URL(redirect);
+    if (!c || !redirects.includes(c.redirect)) return res.sendStatus(400);
+    const next = new URL(c.redirect);
     next.searchParams.set('state', c.state);
     next.searchParams.set('iss', origin);
-    if (decision === 'allow') {
-      const user = await session(req.cookies.hrms_rt, c.managing);
-      if (!user) return res.status(403).send('Sign in to Lishnu HRMS first, then reconnect from ChatGPT.');
-      const code = await save('code', { ...c, user: c.managing ? { ...user, work: true } : user, until: Date.now() + 7 * 86400000 }, 60);
+    if (decision === 'allow' || (decision === 'manage' && c.choose)) {
+      const managing = c.managing || decision === 'manage';
+      const user = await session(req.cookies.hrms_rt, managing);
+      if (!user) return res.status(403).send(`Sign in to Lishnu HRMS first, then reconnect from ${appName(c.redirect)}.`);
+      const code = await save('code', { ...c, managing, user: managing ? { ...user, work: true } : user, until: Date.now() + 7 * 86400000 }, 60);
       next.searchParams.set('code', code);
     } else next.searchParams.set('error', 'access_denied');
     return res.redirect(303, next.href);
@@ -87,29 +107,30 @@ export function routes(router, { redis, session, read, work, callback }) {
   router.post(root + '/token', wrap(async (req, res) => {
     const q = req.body;
     const invalid = () => res.status(400).json({ error: 'invalid_grant' });
-    if (q.resource !== resource || !valid(q.client_id)) return invalid();
+    if (!forUs(q.resource) || !valid(q.client_id)) return invalid();
     let c;
     if (q.grant_type === 'authorization_code') {
-      if (q.redirect_uri !== redirect || typeof q.code_verifier !== 'string' ||
-          !/^[A-Za-z0-9._~-]{43,128}$/.test(q.code_verifier)) return invalid();
+      if (typeof q.code_verifier !== 'string' || !/^[A-Za-z0-9._~-]{43,128}$/.test(q.code_verifier)) return invalid();
       c = await get('code', q.code, true);
-      if (!c || digest(q.code_verifier) !== c.challenge) return invalid();
+      if (!c || digest(q.code_verifier) !== c.challenge || q.redirect_uri !== c.redirect) return invalid();
     } else if (q.grant_type === 'refresh_token') {
       c = await get('refresh', q.refresh_token, true);
     } else return invalid();
-    if (!c || c.client !== q.client_id || c.redirect !== redirect) return invalid();
+    if (!c || c.client !== q.client_id || !redirects.includes(c.redirect)) return invalid();
     const granted = c.user.work ? manage : scope;
+    // Claude may repeat its original request scope; the access chosen on the consent page still applies.
+    const accepted = [granted, 'offline_access', ...(c.user.work && claude.includes(c.redirect) ? [scope] : [])];
     if ((c.user.work && !work) || (q.scope && (typeof q.scope !== 'string' ||
-        q.scope.split(' ').some(s => ![granted, 'offline_access'].includes(s))))) return invalid();
+        q.scope.split(' ').some(s => !accepted.includes(s))))) return invalid();
     const ttl = Math.floor((c.until - Date.now()) / 1000);
     if (ttl < 1) return invalid();
     const expires_in = Math.min(ttl, 1800);
     return res.json({ token_type: 'Bearer', scope: granted, expires_in,
       access_token: await save('access', c.user, expires_in),
-      refresh_token: await save('refresh', { user: c.user, until: c.until, client: c.client, redirect }, ttl) });
+      refresh_token: await save('refresh', { user: c.user, until: c.until, client: c.client, redirect: c.redirect }, ttl) });
   }));
   router.post('/api/v1/mcp', wrap(async (req, res) => {
-    if (req.get('origin') && ![origin, 'https://chatgpt.com'].includes(req.get('origin'))) return res.sendStatus(403);
+    if (req.get('origin') && ![origin, 'https://chatgpt.com', ...claude.map(u => new URL(u).origin)].includes(req.get('origin'))) return res.sendStatus(403);
     const token = /^Bearer ([\w-]{43})$/.exec(req.get('authorization') || '')?.[1];
     const user = await get('access', token);
     if (!user || (user.work && !work)) return res.set('WWW-Authenticate', `Bearer resource_metadata="${metadata}", scope="${scope}"`).sendStatus(401);
