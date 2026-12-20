@@ -10,6 +10,7 @@ import { authenticatePlatform } from '../../middleware/authorize.js';
 import { asyncHandler, ok } from '../../utils/http.js';
 import { BadRequest, NotFound, Unauthorized } from '../../utils/errors.js';
 import { getUsage } from '../../services/subscription.service.js';
+import { mountMfaRoutes } from './mfa.routes.js';
 
 /**
  * Refresh tokens travel in an httpOnly, Secure, SameSite=Strict cookie scoped to
@@ -62,9 +63,16 @@ async function loginTenantId(req) {
 
 tenantAuthRouter.post('/login', loginLimiter, validate({ body: credentials }), asyncHandler(async (req, res) => {
   const tenantId = await loginTenantId(req);
-  const { tokens, user } = await auth.loginTenant({ tenantId, email: req.body.email, password: req.body.password, req });
+  const { tokens, user, mfaToken } = await auth.loginTenant({ tenantId, email: req.body.email, password: req.body.password, req });
+  if (mfaToken) return ok(res, { mfaRequired: true, mfaToken });
   return sendTokens(req, res, tokens, T_COOKIE, T_PATH, { user: { id: user.id, email: user.email, fullName: user.fullName } });
 }));
+
+mountMfaRoutes(tenantAuthRouter, {
+  subjectType: 'TENANT', authenticate: authenticateTenant,
+  sendTokens: (req, res, tokens, extra) => sendTokens(req, res, tokens, T_COOKIE, T_PATH, extra),
+  required: async (req) => !!req.auth.mfaRequired,
+});
 
 tenantAuthRouter.post('/refresh', requireXhrHeader, asyncHandler(async (req, res) => {
   const tokens = await auth.rotateRefreshToken(readRefresh(req, T_COOKIE), { req, subjectType: 'TENANT', tenantId: req.hostTenantId });
@@ -87,7 +95,8 @@ tenantAuthRouter.get('/me', authenticateTenant, subscriptionGuard(), asyncHandle
   const { user, ctx, access, grants, principal } = req.auth;
   const usage = await req.tx((t) => getUsage(t));
   return ok(res, {
-    user: { id: user.id, email: user.email, fullName: user.fullName, employeeId: principal.employeeId },
+    user: { id: user.id, email: user.email, fullName: user.fullName, employeeId: principal.employeeId, mfaEnabled: !!user.mfaEnabledAt },
+    security: { mfaRequired: !!req.auth.mfaRequired, mfaSetupRequired: !!req.auth.mfaRequired && !user.mfaEnabledAt },
     tenant: ctx.tenant,
     permissions: Object.fromEntries([...grants].map(([k, v]) => [k, v.scopes.map((s) => s.scope)])),
     subscription: { ...ctx.subscription, access, features: ctx.features, limits: ctx.limits, usage },
@@ -132,9 +141,15 @@ const P_COOKIE = 'hrms_prt';
 const P_PATH = '/api/v1/admin/auth';
 
 platformAuthRouter.post('/login', loginLimiter, validate({ body: credentials.omit({ workspace: true }) }), asyncHandler(async (req, res) => {
-  const { tokens, user } = await auth.loginPlatform({ ...req.body, req });
+  const { tokens, user, mfaToken } = await auth.loginPlatform({ ...req.body, req });
+  if (mfaToken) return ok(res, { mfaRequired: true, mfaToken });
   return sendTokens(req, res, tokens, P_COOKIE, P_PATH, { user: { id: user.id, email: user.email, fullName: user.fullName } });
 }));
+
+mountMfaRoutes(platformAuthRouter, {
+  subjectType: 'PLATFORM', authenticate: authenticatePlatform,
+  sendTokens: (req, res, tokens, extra) => sendTokens(req, res, tokens, P_COOKIE, P_PATH, extra),
+});
 
 platformAuthRouter.post('/refresh', requireXhrHeader, asyncHandler(async (req, res) => {
   const tokens = await auth.rotateRefreshToken(readRefresh(req, P_COOKIE), { req, subjectType: 'PLATFORM' });
@@ -148,8 +163,8 @@ platformAuthRouter.post('/logout', authenticatePlatform, asyncHandler(async (req
 }));
 
 platformAuthRouter.get('/me', authenticatePlatform, asyncHandler(async (req, res) => {
-  const u = await sys.PlatformUser.findByPk(req.auth.userId, { attributes: ['id', 'email', 'fullName'] });
-  return ok(res, { user: u, roles: req.auth.roles, permissions: [...req.auth.perms] });
+  const u = await sys.PlatformUser.findByPk(req.auth.userId, { attributes: ['id', 'email', 'fullName', 'mfaEnabledAt'] });
+  return ok(res, { user: { id: u.id, email: u.email, fullName: u.fullName, mfaEnabled: !!u.mfaEnabledAt }, roles: req.auth.roles, permissions: [...req.auth.perms] });
 }));
 
 platformAuthRouter.post('/password/change', authenticatePlatform, validate({ body: z.object({ currentPassword: z.string().min(1), newPassword: passwordPolicy }).strict() }), asyncHandler(async (req, res) => {

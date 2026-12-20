@@ -23,7 +23,7 @@ export function defineModels(sequelize) {
 
   // ---------------------------------------------------------------- platform
   const PlatformUser = sequelize.define('PlatformUser', {
-    id, email: S, passwordHash: T, fullName: S, status: S, mfaSecretEnc: T,
+    id, email: S, passwordHash: T, fullName: S, status: S, mfaSecretEnc: T, mfaEnabledAt: D, mfaRecoveryHashes: DataTypes.ARRAY(DataTypes.TEXT),
     failedLogins: I, lockedUntil: D, lastLoginAt: D,
   }, opts('platform_users'));
 
@@ -84,7 +84,7 @@ export function defineModels(sequelize) {
   // ---------------------------------------------------------------- users & RBAC
   const User = sequelize.define('User', {
     id, tenantId, email: S, passwordHash: T, fullName: S, status: S, employeeId: U,
-    emailVerifiedAt: D, mfaSecretEnc: T, failedLogins: I, lockedUntil: D, lastLoginAt: D,
+    emailVerifiedAt: D, mfaSecretEnc: T, mfaEnabledAt: D, mfaRecoveryHashes: DataTypes.ARRAY(DataTypes.TEXT), failedLogins: I, lockedUntil: D, lastLoginAt: D,
   }, opts('users'));
 
   const Permission = sequelize.define('Permission', {

@@ -30,7 +30,9 @@ export function AuthProvider({ children }) {
       wide: (p) => (perms[p] ?? []).some((s) => s !== 'OWN'),
       feature: (f) => !!state.me?.subscription.features.includes(f),
       employeeId: state.me?.user.employeeId,
-      login: async (body) => { const r = await api.post('/auth/login', body, { auth: false }); api.setToken(r.accessToken); await loadMe(); },
+      // Returns { mfaToken } when the account uses two-step verification; finish with loginMfa.
+      login: async (body) => { const r = await api.post('/auth/login', body, { auth: false }); if (r.mfaRequired) return { mfaToken: r.mfaToken }; api.setToken(r.accessToken); await loadMe(); return {}; },
+      loginMfa: async (body) => { const r = await api.post('/auth/login/mfa', body, { auth: false }); api.setToken(r.accessToken); await loadMe(); return r; },
       logout: async () => { await api.post('/auth/logout').catch(() => {}); api.setToken(null); setState({ status: 'out', me: null }); },
     };
   }, [state, loadMe]);

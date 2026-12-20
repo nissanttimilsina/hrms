@@ -12,6 +12,8 @@ import { workspaceUrl } from '../../services/billing.service.js';
 import { randomToken, sha256 } from '../../utils/crypto.js';
 import { asyncHandler, ok, created, listQuery, paginate, pageMeta, searchWhere } from '../../utils/http.js';
 import { NotFound, Forbidden, Conflict, BadRequest } from '../../utils/errors.js';
+import { resetMfa } from '../auth/mfa.routes.js';
+import { revokeAllForUser } from '../../services/auth.service.js';
 
 /**
  * Roles, permissions and users inside a company workspace.
@@ -125,11 +127,11 @@ accessRouter.get('/users', requirePermission('users:view'), validate({ query: li
     const q = req.query;
     const { rows, count } = await req.tx((t) => app.User.findAndCountAll({
       where: searchWhere(q.search, ['fullName', 'email']),
-      attributes: ['id', 'email', 'fullName', 'status', 'employeeId', 'lastLoginAt', 'createdAt'],
+      attributes: ['id', 'email', 'fullName', 'status', 'employeeId', 'lastLoginAt', 'createdAt', 'mfaEnabledAt'],
       include: [{ model: app.Role, as: 'roles', attributes: ['id', 'key', 'name'], through: { attributes: [] } }],
       distinct: true, ...paginate(q), transaction: t,
     }));
-    return ok(res, rows, pageMeta(q, count));
+    return ok(res, rows.map((u) => { const { mfaEnabledAt, ...rest } = u.toJSON(); return { ...rest, mfaEnabled: !!mfaEnabledAt }; }), pageMeta(q, count));
   }));
 
 accessRouter.post('/users/invitations', requirePermission('users:create'), validate({
@@ -202,6 +204,19 @@ accessRouter.put('/users/:id/roles', requirePermission('users:manage'), validate
     await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'user.roles_update', entityType: 'user', entityId: user.id, before: before.map((x) => x.roleId), after: req.body.roleIds, req });
   });
   return ok(res, { updated: true });
+}));
+
+/** Someone lost their phone and recovery codes: turn off their two-step verification and sign them out everywhere. */
+accessRouter.post('/users/:id/mfa/reset', requirePermission('users:manage'), validate(idParam), asyncHandler(async (req, res) => {
+  if (req.params.id === req.auth.userId) throw Conflict('Use your own account settings to change your two-step verification', 'OWN_ACCOUNT');
+  const user = await req.tx(async (t) => {
+    const u = await resetMfa({ subjectType: 'TENANT', userId: req.params.id, t });
+    if (!u) throw NotFound('User');
+    await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'user.mfa_reset', entityType: 'user', entityId: u.id, after: { email: u.email }, req });
+    return u;
+  });
+  await revokeAllForUser({ subjectType: 'TENANT', userId: user.id, reason: 'mfa_reset' });
+  return ok(res, { reset: true });
 }));
 
 accessRouter.get('/audit-logs', requirePermission('audit:view'), validate({ query: listQuery(['createdAt'], { action: z.string().max(60).optional() }) }),

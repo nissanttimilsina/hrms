@@ -19,7 +19,9 @@ export function AuthProvider({ children }) {
   const value = useMemo(() => ({
     ...state,
     can: (perm) => !!state.me?.permissions.includes(perm),
-    login: async (email, password) => { const r = await api.post('/auth/login', { email, password }, { auth: false }); api.setToken(r.accessToken); await loadMe(); },
+    login: async (email, password) => { const r = await api.post('/auth/login', { email, password }, { auth: false }); if (r.mfaRequired) return { mfaToken: r.mfaToken }; api.setToken(r.accessToken); await loadMe(); return {}; },
+    loginMfa: async (body) => { const r = await api.post('/auth/login/mfa', body, { auth: false }); api.setToken(r.accessToken); await loadMe(); },
+    reload: loadMe,
     logout: async () => { await api.post('/auth/logout').catch(() => {}); api.setToken(null); setState({ status: 'out', me: null }); },
   }), [state, loadMe]);
   return <AuthCtx.Provider value={value}>{children}</AuthCtx.Provider>;
