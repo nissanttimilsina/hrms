@@ -8,6 +8,14 @@ const SUGGESTIONS = {
   me: ['How many leave days do I have left?', 'What is my attendance this month?', 'When is the next public holiday?', 'Which of my tasks are due soon?', 'मेरो बिदा कति बाँकी छ?'],
   team: ['Who is on leave this week?', 'Who was late today?', "How does this month's attendance look?"],
 };
+// Shown only when the company has the module.
+const MODULE_SUGGESTIONS = [
+  ['expenses', 'me', 'Has my last expense claim been paid?'],
+  ['kpi_appraisal', 'me', 'How are my goals going?'],
+  ['training', 'me', 'Which training do I still need to do?'],
+  ['workflows', 'team', 'Which requests are waiting for my approval?'],
+  ['tasks', 'team', 'Who on my team has overdue tasks?'],
+];
 
 /** Tiny, safe formatter for the assistant's answers: paragraphs, bullet and numbered lists, **bold**, and pipe tables. */
 function Rich({ text }) {
@@ -58,12 +66,13 @@ export function Assistant() {
     input.current?.focus();
   };
   const seesTeam = a.can('attendance:approve') || a.can('leave:approve');
-  const ideas = [...(a.employeeId ? SUGGESTIONS.me : []), ...(seesTeam ? SUGGESTIONS.team : [])];
+  const more = (who) => MODULE_SUGGESTIONS.filter(([f, w]) => w === who && a.feature(f)).map(([, , q]) => q);
+  const ideas = [...(a.employeeId ? [...SUGGESTIONS.me, ...more('me')] : []), ...(seesTeam ? [...SUGGESTIONS.team, ...more('team')] : [])];
 
   if (status.isPending) return <Skeleton className="h-64" />;
   return (
     <div className="flex min-h-[calc(100dvh-10rem)] flex-col">
-      <PageHeader title="AI assistant" description="Ask about leave, attendance, payslips, tasks and holidays, in English or Nepali. It only reads what you are allowed to see, and never approves or decides anything."
+      <PageHeader title="AI assistant" description="Ask about leave, attendance, payslips, tasks, expenses, goals, training, requests and more, in English or Nepali. It only reads what you are allowed to see, and never approves or decides anything."
         actions={messages.length > 0 && <Button variant="secondary" onClick={() => { setMessages([]); send.reset(); }}><RotateCcw className="size-4" />New chat</Button>} />
       {!status.data?.configured ? (
         <Card><EmptyState icon={<Sparkles className="size-5" />} title="The assistant is not set up yet" description="An administrator needs to add an AI key on the server. Everything else in HRMS works as usual." /></Card>

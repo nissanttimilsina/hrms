@@ -8,15 +8,17 @@ import { setFeatureOverride } from '../src/services/subscription.service.js';
 // A stand-in for the AI provider (OpenAI-compatible). It asks for the tool named in the question,
 // then answers with exactly what the tool returned, so the test can see what the model was shown.
 const seen = [];
+const offered = [];
 const fake = http.createServer((req, res) => {
   let body = '';
   req.on('data', (c) => { body += c; });
   req.on('end', () => {
     const { messages, tools } = JSON.parse(body);
+    offered.push(tools.map((t) => t.function.name));
     const last = messages.at(-1);
     let message;
     if (last.role === 'user') {
-      const tool = tools.map((t) => t.function.name).find((n) => last.content.includes(n));
+      const tool = tools.map((t) => t.function.name).sort((a, b) => b.length - a.length).find((n) => last.content.includes(n));
       const args = last.content.includes('get_attendance_summary') ? { from: '2026-11-17', to: '2026-12-14' } : {};
       message = tool ? { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: tool, arguments: JSON.stringify(args) } }] } : { role: 'assistant', content: 'Hello! Ask me about your leave or attendance.' };
     } else {
@@ -93,5 +95,28 @@ describe('AI HR assistant', () => {
     const T = await makeTenant('basicco', 'BASIC');
     const o = as('basicco', (await login('basicco', T.ownerEmail)).token);
     assert.equal((await o.get('/assistant/status')).status, 403);
+  });
+
+  it('reaches the newer modules (expenses, reviews, training, requests…) through their normal routes', async () => {
+    const tools = ['get_announcements', 'get_team_performance', 'list_my_expense_claims', 'expense_claims_to_approve', 'list_my_letter_requests', 'list_my_assets',
+      'list_my_goals', 'list_my_appraisals', 'appraisals_to_review', 'get_my_training', 'list_surveys', 'list_my_helpdesk_tickets', 'list_my_requests',
+      'requests_to_approve', 'get_my_onboarding'];
+    for (const tool of tools) {
+      const r = await owner.post('/assistant/chat').send({ messages: [{ role: 'user', content: `please ${tool}` }] });
+      assert.equal(r.status, 200, `${tool}: ${JSON.stringify(r.body)}`);
+      assert.equal(r.body.data.sources.length, 1, `${tool} was called`);
+      assert.ok(!/Request failed|"error"/.test(seen.at(-1)), `${tool} answered without an error: ${seen.at(-1).slice(0, 200)}`);
+    }
+  });
+
+  it('offers only tools for modules the company has', async () => {
+    const T = await makeTenant('smallai', 'BASIC');
+    await setFeatureOverride({ tenantId: T.id, featureKey: 'ai_assistant', enabled: true, reason: 'test', actor: { type: 'SYSTEM', id: null } });
+    const o = as('smallai', (await login('smallai', T.ownerEmail)).token);
+    const r = await o.post('/assistant/chat').send({ messages: [{ role: 'user', content: 'hello' }] });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const names = offered.at(-1);
+    assert.ok(names.includes('get_my_leave_balance'));
+    assert.ok(!names.includes('list_my_expense_claims') && !names.includes('list_my_goals'), 'Basic has no expenses or appraisals');
   });
 });

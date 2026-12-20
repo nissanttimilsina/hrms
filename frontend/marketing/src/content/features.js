@@ -184,7 +184,7 @@ export const FEATURES = [
     name: 'AI HR Assistant', tagline: 'Ask in plain words. Answers from your own HR data, within your permissions.',
     overview: 'Employees ask about their leave balance, attendance, payslips, tasks and holidays; managers and HR ask who is on leave, who was late or how the month looks. The assistant only reads what the person asking is allowed to see, answers in English or Nepali with Nepali dates, and never approves or decides anything.',
     benefits: ['Faster answers for employees', 'Fewer routine questions to HR', 'Quick team overviews for managers'],
-    capabilities: ['Leave, attendance and payslip questions', 'Who is on leave or late, for managers and HR', 'Holiday and policy look-ups', 'Answers in English or Nepali', 'Drafting help, such as a leave reason'],
+    capabilities: ['Leave, attendance and payslip questions', 'Who is on leave or late, for managers and HR', 'Expenses, goals, reviews, training and request status', 'What is waiting for your approval', 'Holiday and policy look-ups', 'Answers in English or Nepali', 'Drafting help, such as a leave reason'],
     workflow: ['Ask', 'Assistant answers within your permissions', 'HR reviews', 'Act'],
     related: ['hr-analytics', 'recruitment'],
   },

@@ -438,7 +438,7 @@ Asked for by the owner: "something professional, long term, more than other syst
 
 ## 12b. Roadmap modules, stage 2 (branch `stage-2-roadmap`, pull request #2)
 
-The owner asked to "complete all the roadmap things" from the website, in this order, delivered as one merge and one deploy: assets → onboarding/offboarding → recruitment → helpdesk → training → performance appraisals → engagement → workforce planning → custom workflows. **The AI HR assistant stays on the roadmap** (his decision); nothing was built for it.
+The owner asked to "complete all the roadmap things" from the website, in this order, delivered as one merge and one deploy: assets → onboarding/offboarding → recruitment → helpdesk → training → performance appraisals → engagement → workforce planning → custom workflows. The AI HR assistant was later built separately (see §12f).
 
 **Shared pieces:**
 - Migration `014_talent_and_operations.sql`: all new tables with forced RLS (DO-block pattern), composite `(tenant_id, id)` foreign keys, grants. It also extends the `files.owner_type` check (`CANDIDATE_CV`, `HELPDESK_ATTACHMENT`, `TRAINING_CERTIFICATE`), adds engagement and workforce planning to existing BUSINESS plan entitlements, and grants existing permissions (assets, training) to existing companies' system roles — the seed alone only backfills *new* permissions.
@@ -487,6 +487,12 @@ The owner asked to "complete all the roadmap things" from the website, in this o
 - **Offer e-signature:** `POST /recruitment/candidates/:id/offer/esign` emails the candidate a private link `https://<slug>.<root>/offer/<token>` (32 random bytes; only its SHA-256 is stored in `offer.esign.tokenHash`, never returned; sending again replaces it). Public routes on the company address (`/api/v1/offer-sign/:token`, `/pdf`, `/accept`, `/decline`, rate-limited). Accepting needs the exact full name and the agreement tick; an optional drawn signature (PNG data URL ≤ 120 KB) is kept in the offer. Stored: name, time, IP, user agent, method, SHA-256 fingerprint of the offer terms. The offer PDF prints the signature and a "Signed electronically" record. HR is notified. Frontend: `pages/Esign.jsx` (`OfferSign` public page at `/offer/:token`, `OfferEsign` on the candidate page). This is an electronic acceptance record, not a CA-issued digital signature under the Electronic Transactions Act 2063.
 - **Performance PDF:** `GET /performance/employees/:id/pdf?from&to` (same access as the page; own record always), `services/performance-pdf.js`, audited as `performance.export_pdf`. Button "PDF" on the performance page.
 - Tests: `tests/letterhead-esign-pdf.test.js` (7).
+
+## 12f. AI HR assistant
+
+- Built: `modules/assistant/assistant.routes.js` (`GET /assistant/status`, `POST /assistant/chat`, feature `ai_assistant`, 40 questions per person per hour) and `services/ai/assistant.js`. The model only calls read-only tools, and every tool is a request to this same API with the asking user's own session, so it sees exactly what that person can see. Provider: any OpenAI-compatible API (default Groq free tier; `AI_API_KEY`, optional `AI_BASE_URL`, `AI_MODEL`); falls back to an available model if the configured one is retired. Audit logs record which data it looked at, never the question. Page: `company-app/src/pages/Assistant.jsx`.
+- Tools: profile, leave balance/types/requests/calendar, holidays, attendance (own, daily, summary, rules), own payslips, own tasks, directory, dashboard, announcements, team performance, own expense claims and the expense approval queue, own letter requests, own assets, goals, own reviews and reviews to write, training, surveys, own helpdesk tickets, own requests and requests to approve, own onboarding. Tools tagged with a feature are offered only when the company has that module.
+- Tests: `tests/assistant.test.js` (7, with a fake provider).
 
 ## 13. Integrations
 
@@ -624,7 +630,7 @@ These notes describe the cloud workspace earlier sessions used. A new session ma
 - SMS notifications.
 - General data-retention settings for employee data.
 - Custom domains for companies.
-- AI HR assistant (kept on the roadmap by the owner's decision). Everything else that was on the website roadmap shipped in stage 2 (§12b).
+- Everything on the website roadmap has shipped, including the AI HR assistant (§12f).
 - Job-board posting (the careers page is the company's own), e-signature of offer letters, a course content/LMS player in Training, survey reminders by email.
 
 **Needs real-world confirmation:**
