@@ -8,6 +8,8 @@ import { audit } from './audit.service.js';
 import { randomToken, sha256, uuid } from '../utils/crypto.js';
 import { Unauthorized, BadRequest, Forbidden } from '../utils/errors.js';
 import { enqueueEmail } from '../jobs/queues.js';
+import { decryptField } from './hr/field-crypto.js';
+import * as mfa from './mfa.service.js';
 
 /**
  * Token model
@@ -90,12 +92,14 @@ export async function loginTenant({ tenantId, email, password, req }) {
   const user = await withTenant(tenantId, async (t) => {
     const u = await app.User.findOne({ where: { email }, transaction: t });
     const ok = await checkLockAndVerify(u, password, (patch) => u.update(patch, { transaction: t }));
-    if (ok) {
+    if (ok && !u.mfaEnabledAt) {
       await app.AuditLog.create({ tenantId, actorType: 'TENANT_USER', actorId: u.id, action: 'auth.login', ip: req?.ip, requestId: req?.id }, { transaction: t });
     }
     return ok ? u : null;
   });
   if (!user) throw INVALID();
+  // Two-step verification: the password alone only earns a short challenge token.
+  if (user.mfaEnabledAt) return { user, mfaToken: mfa.signChallenge({ subjectType: 'TENANT', userId: user.id, tenantId }) };
   const { tokens } = await createSession({ subjectType: 'TENANT', userId: user.id, tenantId, req });
   return { tokens, user };
 }
@@ -104,9 +108,41 @@ export async function loginPlatform({ email, password, req }) {
   const u = await sys.PlatformUser.findOne({ where: { email } });
   const ok = await checkLockAndVerify(u, password, (patch) => u.update(patch));
   if (!ok) throw INVALID();
+  if (u.mfaEnabledAt) return { user: u, mfaToken: mfa.signChallenge({ subjectType: 'PLATFORM', userId: u.id }) };
   await audit({ actor: { type: 'PLATFORM_USER', id: u.id }, action: 'auth.login', req });
   const { tokens } = await createSession({ subjectType: 'PLATFORM', userId: u.id, req });
   return { tokens, user: u };
+}
+
+/** Second step of sign-in: a code from the authenticator app, or a one-time recovery code. */
+export async function completeMfaLogin({ subjectType, mfaToken, code, req }) {
+  const ch = await mfa.readChallenge(mfaToken, subjectType);
+  const isTenant = subjectType === 'TENANT';
+  const run = (fn) => (isTenant ? withTenant(ch.tenantId, fn) : systemDb.transaction(fn));
+  const Model = isTenant ? app.User : sys.PlatformUser;
+  const result = await run(async (t) => {
+    const u = await Model.findByPk(ch.userId, { transaction: t, lock: t.LOCK.UPDATE });
+    if (!u || u.status !== 'ACTIVE' || !u.mfaEnabledAt) return { error: 'gone' };
+    if (isTenant) {
+      const tenant = await sys.Tenant.findByPk(ch.tenantId, { attributes: ['status'], transaction: t });
+      if (tenant?.status !== 'ACTIVE') return { error: 'gone' };
+    }
+    let via = 'app';
+    if (!(await mfa.useTotp(`${subjectType}:${u.id}`, decryptField(u.mfaSecretEnc), code))) {
+      const left = mfa.spendRecovery(u.mfaRecoveryHashes, code);
+      if (!left) return { error: 'code' };
+      await u.update({ mfaRecoveryHashes: left }, { transaction: t });
+      via = 'recovery_code';
+    }
+    const actor = { type: isTenant ? 'TENANT_USER' : 'PLATFORM_USER', id: u.id };
+    await audit({ transaction: t, tenantId: ch.tenantId, actor, action: 'auth.login', after: { mfa: via, recoveryCodesLeft: via === 'recovery_code' ? u.mfaRecoveryHashes.length : undefined }, req });
+    return { user: u, via };
+  });
+  if (result.error === 'gone') throw Unauthorized('Please sign in again.', 'MFA_CHALLENGE_EXPIRED');
+  if (result.error) throw BadRequest('That code is not right. Check the time on your phone and try again.', [{ path: 'code', message: 'Wrong code' }]);
+  await mfa.finishChallenge(ch.jti);
+  const { tokens } = await createSession({ subjectType, userId: result.user.id, tenantId: ch.tenantId, req });
+  return { tokens, user: result.user, usedRecoveryCode: result.via === 'recovery_code', recoveryCodesLeft: result.user.mfaRecoveryHashes.length };
 }
 
 // --------------------------------------------------------------------------- refresh / revoke

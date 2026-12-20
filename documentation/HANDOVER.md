@@ -215,7 +215,7 @@ documentation/  HANDOVER.md (this), PROGRESS.md (release status), architecture/o
 - Refresh token: a 30-day httpOnly cookie, rotated on every use, with reuse detection.
 - Every request rechecks the user's status, so a DISABLED user is cut off immediately.
 - Passwords use argon2id. After `LOGIN_MAX_FAILED_ATTEMPTS` failures the account locks for `LOGIN_LOCK_MINUTES`.
-- MFA columns exist but MFA is **not implemented**.
+- **Two-step verification (TOTP)** for company users and Super Admin staff (migration 021, `services/mfa.service.js`, `modules/auth/mfa.routes.js`). Login returns `{ mfaRequired, mfaToken }` (5-minute challenge, 5 tries) and `POST /auth/login/mfa` finishes it; secrets encrypted with `DATA_ENCRYPTION_KEY`; 10 hashed one-time recovery codes; replay guard in Redis. Company policy `security.require_mfa` (`off` / `admins` / `everyone`) is enforced in `authenticateTenant` (403 `MFA_SETUP_REQUIRED` outside `/auth`). Admins reset a lost phone via `POST /users/:id/mfa/reset` (and `/admin/staff/:id/mfa/reset`). UI: Account security page in both apps (topbar name).
 
 **Flows:**
 - Signup with email verification, which creates a workspace (`signup.service`, `provisioning.service`).
@@ -600,7 +600,6 @@ These notes describe the cloud workspace earlier sessions used. A new session ma
 **Not built:**
 - SMS notifications.
 - General data-retention settings for employee data.
-- MFA.
 - Custom domains for companies.
 - AI HR assistant (kept on the roadmap by the owner's decision). Everything else that was on the website roadmap shipped in stage 2 (§12b).
 - Job-board posting (the careers page is the company's own), e-signature of offer letters, a course content/LMS player in Training, survey reminders by email.
@@ -643,7 +642,7 @@ These notes describe the cloud workspace earlier sessions used. A new session ma
 1. Confirm production is on `2e2bee8` and that sign-in, the dashboard, tasks and daily reports work live. Check the worker logs at 09:30 and 18:00 for the reminder jobs.
 2. Help the owner set up reporting managers and roles in the `lishnu` workspace.
 3. If he asks for more on work management, the natural additions are task attachments, recurring tasks and checklists.
-4. MFA (TOTP) for Super Admin staff and company owners.
+4. MFA shipped (pull request after #9). Encourage the owner to turn it on for Super Admin staff and set the company policy.
 5. Gather the owner's feedback on the stage 2 modules (§12b) once deployed; likely next asks: email reminders for surveys and reviews, offer e-signature, a logo upload for the letterhead.
 6. Refresh `documentation/database/schema.md` from migrations 001–014.
 

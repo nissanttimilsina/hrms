@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useSearchParams, useNavigate } from 'react-router-dom';
-import { Button, Field, Input } from '@hrms/shared-ui';
-import { api, useAuth, isGenericHost } from '../lib.jsx';
+import { Button, Field, Input, MfaCodeStep, AccountSecurity, TwoStepCard } from '@hrms/shared-ui';
+import { api, useAuth, isGenericHost, PageHeader, dt } from '../lib.jsx';
 
 const Frame = ({ title, subtitle, children }) => (
   <div className="grid min-h-dvh place-items-center bg-canvas p-4">
@@ -14,15 +14,33 @@ const Frame = ({ title, subtitle, children }) => (
 );
 
 export function Login() {
-  const { login } = useAuth();
+  const { login, loginMfa } = useAuth();
   const [v, setV] = useState({ email: '', password: '', workspace: '' });
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const [mfaToken, setMfaToken] = useState(null);
   const generic = isGenericHost();
   const submit = async (e) => {
     e.preventDefault(); setBusy(true); setErr('');
-    try { await login({ email: v.email, password: v.password, ...(generic && { workspace: v.workspace }) }); } catch (x) { setErr(x.message); } finally { setBusy(false); }
+    try {
+      const r = await login({ email: v.email, password: v.password, ...(generic && { workspace: v.workspace }) });
+      if (r?.mfaToken) setMfaToken(r.mfaToken);
+    } catch (x) { setErr(x.message); } finally { setBusy(false); }
   };
+  const verify = async (code) => {
+    setBusy(true); setErr('');
+    try { await loginMfa({ mfaToken, code }); } catch (x) {
+      setErr(x.message);
+      if (x.code === 'MFA_CHALLENGE_EXPIRED' || x.code === 'MFA_TOO_MANY_ATTEMPTS') { setMfaToken(null); setV({ ...v, password: '' }); }
+    } finally { setBusy(false); }
+  };
+  if (mfaToken) {
+    return (
+      <Frame title="Two-step verification" subtitle={v.email}>
+        <MfaCodeStep onSubmit={verify} busy={busy} error={err} onCancel={() => { setMfaToken(null); setErr(''); setV({ ...v, password: '' }); }} />
+      </Frame>
+    );
+  }
   return (
     <Frame title="Sign in" subtitle={generic ? 'Enter your company workspace and credentials' : window.location.hostname}>
       <form onSubmit={submit} className="space-y-4">
@@ -32,6 +50,31 @@ export function Login() {
         <Button type="submit" className="w-full" loading={busy}>Sign in</Button>
         <p className="text-center text-sm"><Link to="/forgot-password" className="text-brand-700">Forgot password?</Link></p>
       </form>
+    </Frame>
+  );
+}
+
+/** Account settings: two-step verification, password and signed-in devices. */
+export function AccountSecurityPage() {
+  const a = useAuth();
+  const nav = useNavigate();
+  return (
+    <>
+      <PageHeader title="Account security" description={a.me.user.email} />
+      <div className="max-w-3xl">
+        <AccountSecurity api={api} formatDate={(d) => dt(d, true)} onMfaChange={a.reload} onPasswordChanged={async () => { api.setToken(null); await a.logout(); nav('/'); }} />
+      </div>
+    </>
+  );
+}
+
+/** Shown instead of the app when the company requires two-step verification and this person has not set it up. */
+export function MfaSetupGate() {
+  const a = useAuth();
+  return (
+    <Frame title="Protect your account" subtitle={`${a.me.tenant.name} asks everyone in your role to use two-step verification.`}>
+      <TwoStepCard api={api} onChange={a.reload} />
+      <button type="button" onClick={a.logout} className="mt-4 w-full text-center text-sm text-ink-500 hover:underline">Sign out</button>
     </Frame>
   );
 }

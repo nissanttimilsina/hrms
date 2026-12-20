@@ -107,7 +107,7 @@ workspaceRouter.post('/notifications/read', validate({ body: z.object({ ids: z.a
 }));
 
 // --------------------------------------------------------------------------- company settings
-const SETTING_KEYS = ['org.financial_year_start', 'org.work_week', 'org.employee_id_format', 'branding', 'security.session_idle_minutes', 'locale.preferences'];
+const SETTING_KEYS = ['org.financial_year_start', 'org.work_week', 'org.employee_id_format', 'branding', 'security.session_idle_minutes', 'security.require_mfa', 'locale.preferences'];
 workspaceRouter.get('/settings', requirePermission('settings:view'), asyncHandler(async (req, res) => {
   const rows = await req.tx((t) => app.TenantSetting.findAll({ where: { key: SETTING_KEYS }, transaction: t }));
   const tenant = await req.tx((t) => app.Tenant.findByPk(req.auth.tenantId, { attributes: ['name', 'legalName', 'timezone', 'currency', 'locale', 'calendar', 'industry'], transaction: t }));
@@ -120,6 +120,7 @@ workspaceRouter.put('/settings/:key', requirePermission('settings:configure'), v
     'org.work_week': z.array(z.enum(['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'])).min(1),
     branding: z.object({ primaryColor: z.string().regex(/^#[0-9a-fA-F]{6}$/), logoFileId: z.string().uuid().nullable() }).partial().strict(),
     'security.session_idle_minutes': z.number().int().min(5).max(1440),
+    'security.require_mfa': z.enum(['off', 'admins', 'everyone']),
     'locale.preferences': z.object({ calendar: z.enum(['BS', 'AD']), language: z.enum(['en', 'ne']) }).partial().strict(),
     'org.financial_year_start': z.object({ calendar: z.enum(['BS', 'AD']), month: z.number().int().min(1).max(12), day: z.number().int().min(1).max(32) }).strict(),
   };
