@@ -21,7 +21,7 @@ import { expensesRouter } from '../modules/expenses/expenses.routes.js';
 import { lettersRouter, letterVerifyRouter } from '../modules/letters/letters.routes.js';
 import { assetsRouter } from '../modules/assets/assets.routes.js';
 import { onboardingRouter } from '../modules/onboarding/onboarding.routes.js';
-import { recruitmentRouter, careersRouter } from '../modules/recruitment/recruitment.routes.js';
+import { recruitmentRouter, careersRouter, offerSignRouter } from '../modules/recruitment/recruitment.routes.js';
 import { helpdeskRouter } from '../modules/helpdesk/helpdesk.routes.js';
 import { trainingRouter } from '../modules/training/training.routes.js';
 import { appraisalsRouter } from '../modules/appraisals/appraisals.routes.js';
@@ -56,6 +56,7 @@ export function apiRouter() {
   r.use('/auth', tenantAuthRouter);
   r.use('/verify', letterVerifyRouter); // public check of an issued HR letter, on the company's own address
   r.use('/careers', careersRouter); // public job listings and applications, on the company's own address
+  r.use('/offer-sign', offerSignRouter); // a candidate reads and e-signs their offer through a private link
 
   // Billing and support stay writable when the workspace is read-only, so customers can always pay and get help.
   const recovery = [authenticateTenant, subscriptionGuard({ allowWhenReadOnly: true })];

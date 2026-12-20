@@ -465,6 +465,13 @@ The owner asked to "complete all the roadmap things" from the website, in this o
 
 **Website polish (pull request #3):** shorter hero with a lighter scene; a "one system" section linking the whole suite; scroll reveals (`Reveal`, `useInView` in `marketing/src/components/core.jsx`; only elements below the fold are hidden, so prerendered pages and no-JS visitors see everything) and count-up prices (`CountUp`) on the plan cards; the plan name on the dark Professional card was invisible and is fixed. Migration 015 updates the Professional and Business highlights to list the shipped modules, only where a Super Admin has not edited them. The `UI check` also opens the marketing site (`infrastructure/ci/marketing-screens.mjs`, served by `vite preview` on port 4176; use trailing-slash URLs there, because the preview server otherwise returns the homepage HTML for every path and React reports false hydration errors).
 
+## 12e. Letterhead images, offer e-signature, performance PDF
+
+- **Letterhead logo and signature:** `POST/GET/DELETE /letters/settings/images/:kind` (`logo` | `signature`; PNG/JPEG checked by bytes, ≤ 1 MB; files with owner type `OTHER`). Ids live in the `letters.letterhead` setting (`logoFileId`, `signatureFileId`); saving the text keeps them. `services/letters.js` has `drawLetterhead`, `drawSignatureImage` and `letterheadImages(t, ids)`, used by HR letters, offer letters and the performance PDF. HR letters snapshot the ids at issue, so old letters keep printing as issued.
+- **Offer e-signature:** `POST /recruitment/candidates/:id/offer/esign` emails the candidate a private link `https://<slug>.<root>/offer/<token>` (32 random bytes; only its SHA-256 is stored in `offer.esign.tokenHash`, never returned; sending again replaces it). Public routes on the company address (`/api/v1/offer-sign/:token`, `/pdf`, `/accept`, `/decline`, rate-limited). Accepting needs the exact full name and the agreement tick; an optional drawn signature (PNG data URL ≤ 120 KB) is kept in the offer. Stored: name, time, IP, user agent, method, SHA-256 fingerprint of the offer terms. The offer PDF prints the signature and a "Signed electronically" record. HR is notified. Frontend: `pages/Esign.jsx` (`OfferSign` public page at `/offer/:token`, `OfferEsign` on the candidate page). This is an electronic acceptance record, not a CA-issued digital signature under the Electronic Transactions Act 2063.
+- **Performance PDF:** `GET /performance/employees/:id/pdf?from&to` (same access as the page; own record always), `services/performance-pdf.js`, audited as `performance.export_pdf`. Button "PDF" on the performance page.
+- Tests: `tests/letterhead-esign-pdf.test.js` (7).
+
 ## 13. Integrations
 
 - **Email:**
@@ -636,7 +643,6 @@ These notes describe the cloud workspace earlier sessions used. A new session ma
 - Sub-tasks or checklists.
 - Gantt or calendar view.
 - Team leaders seeing missing reports per day in a calendar.
-- Exporting a single employee's performance as a PDF.
 
 ## 19. Suggested next steps
 

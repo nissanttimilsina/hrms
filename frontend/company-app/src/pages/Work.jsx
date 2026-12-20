@@ -3,12 +3,13 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ResponsiveContainer, ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, CartesianGrid, Legend } from 'recharts';
 import {
-  AlertTriangle, ArrowLeft, Calendar, Sparkles, CheckCircle2, CircleDot, Clock3, Flag, FolderKanban, GitPullRequest, LayoutGrid, List, MessageSquare, Plus, Send, Star, Trash2, X,
+  AlertTriangle, ArrowLeft, Calendar, Sparkles, CheckCircle2, CircleDot, Clock3, Flag, FolderKanban, GitPullRequest, LayoutGrid, List, MessageSquare, Plus, Send, Star, Trash2, X, Download,
 } from 'lucide-react';
 import { Button, Card, CardBody, CardHeader, DataTable, Skeleton, EmptyState, Field, Input, Select, Textarea, Badge, Checkbox, Dialog, ConfirmDialog, useToast, cn } from '@hrms/shared-ui';
 import { api, useAuth, useList, useAction, FormDialog, PageHeader, dt, hours, timeOf, todayKtm, addDays } from '../lib.jsx';
 import { TaskGithub } from './Github.jsx';
 import { TaskChecklist, TaskDependencies, TimerButton, spent, AiDraftDialog } from './TaskExtras.jsx';
+import { useDownload } from './kit.jsx';
 
 // =========================================================================== shared bits
 export const STATUS = {
@@ -835,6 +836,8 @@ export function EmployeePerformance({ self }) {
   const id = self ? a.employeeId : params.id;
   const nav = useNavigate();
   const [days, setDays] = useState(30);
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const download = useDownload();
   const from = addDays(todayKtm(), -(days - 1));
   const { data: d, isPending, error } = useQuery({ queryKey: ['emp-perf', id, days], queryFn: () => api.get(`/performance/employees/${id}?from=${from}&to=${todayKtm()}`), enabled: !!id });
   if (!id) return <EmptyState title="Not linked to an employee record" description="Ask HR to link your login to your employee profile." />;
@@ -850,7 +853,10 @@ export function EmployeePerformance({ self }) {
     <>
       {!self && <button type="button" onClick={() => nav(-1)} className="mb-3 inline-flex items-center gap-1.5 text-sm text-ink-500 hover:text-ink-900"><ArrowLeft className="size-4" />Back</button>}
       <PageHeader title={self ? 'My performance' : d.employee?.name ?? 'Performance'} description={self ? 'How your work is going, based on your tasks, daily reports, feedback and attendance.' : [d.employee?.designation, d.employee?.department].filter(Boolean).join(' · ')}
-        actions={<div className="flex rounded-lg border border-line bg-white p-0.5">{RANGES.map(([n, l]) => <button key={n} type="button" onClick={() => setDays(n)} className={cn('rounded-md px-3 py-1.5 text-sm font-medium', days === n ? 'bg-ink-900 text-white' : 'text-ink-700 hover:bg-subtle')}>{l}</button>)}</div>} />
+        actions={<>
+          <div className="flex rounded-lg border border-line bg-white p-0.5">{RANGES.map(([n, l]) => <button key={n} type="button" onClick={() => setDays(n)} className={cn('rounded-md px-3 py-1.5 text-sm font-medium', days === n ? 'bg-ink-900 text-white' : 'text-ink-700 hover:bg-subtle')}>{l}</button>)}</div>
+          <Button variant="secondary" loading={pdfBusy} onClick={async () => { setPdfBusy(true); await download(`/performance/employees/${id}/pdf?from=${from}&to=${todayKtm()}`, `performance-${d.employee?.employeeCode ?? 'me'}-${from}-to-${todayKtm()}.pdf`); setPdfBusy(false); }}><Download className="size-4" />PDF</Button>
+        </>} />
       <div className="grid grid-cols-1 [&>*]:min-w-0 gap-5 lg:grid-cols-[18rem_1fr]">
         <Card className="flex flex-col items-center justify-center p-6 text-center">
           <ScoreRing score={d.score} />

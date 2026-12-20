@@ -16,6 +16,7 @@ import { Reports } from './pages/Reports.jsx';
 import { Assets, AssetDetail, MyAssets } from './pages/Assets.jsx';
 import { Journeys, JourneyDetail, Checklists } from './pages/Onboarding.jsx';
 import { Jobs, JobDetail, CandidateDetail, Interviews, InterviewDetail, Careers, CareerJob } from './pages/Recruitment.jsx';
+import { OfferSign } from './pages/Esign.jsx';
 import { MyTickets, TicketDetail, HelpdeskQueue, HelpdeskSettings } from './pages/Helpdesk.jsx';
 import { MyTraining, TrainingAdmin, CourseDetail } from './pages/Training.jsx';
 import { MyGoals, MyAppraisals, AppraisalDetail, Appraisals, CycleDetail } from './pages/Appraisals.jsx';
@@ -155,6 +156,7 @@ function Shell() {
         <Route path="/verify/:code" element={<VerifyLetter />} />
         <Route path="/careers" element={<Careers />} />
         <Route path="/careers/:slug" element={<CareerJob />} />
+        <Route path="/offer/:token" element={<OfferSign />} />
         <Route path="*" element={<Login />} />
       </Routes>
     );
@@ -231,6 +233,7 @@ function Shell() {
             <Route path="/reports" element={<Reports />} />
             <Route path="/careers" element={<Careers />} />
             <Route path="/careers/:slug" element={<CareerJob />} />
+            <Route path="/offer/:token" element={<OfferSign />} />
             <Route path="/me/assets" element={<MyAssets />} />
             <Route path="/assets" element={<Assets />} />
             <Route path="/assets/:id" element={<AssetDetail />} />

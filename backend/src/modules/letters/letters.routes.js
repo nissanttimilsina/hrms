@@ -10,8 +10,9 @@ import { scopeWhere, recordInScope } from '../../services/rbac.service.js';
 import { audit, tenantActor } from '../../services/audit.service.js';
 import { localDate, toBS } from '../../services/hr/calendar.js';
 import { notifyUsers, usersWithPermission, userIdForEmployee } from '../../services/hr/notify.js';
-import { LETTER_TYPES, renderLetterPdf, longDate } from '../../services/letters.js';
+import { LETTER_TYPES, renderLetterPdf, longDate, letterheadImages, LETTERHEAD_IMAGES } from '../../services/letters.js';
 import { asyncHandler, ok, created } from '../../utils/http.js';
+import { upload, saveUpload, sendFile, sniffImage } from '../../services/uploads.js';
 import { BadRequest, Conflict, Forbidden, NotFound } from '../../utils/errors.js';
 
 /**
@@ -42,10 +43,52 @@ lettersRouter.get('/settings', requirePermission('letters:approve'), asyncHandle
 lettersRouter.put('/settings', requirePermission('letters:configure'), validate({ body: letterheadBody }), asyncHandler(async (req, res) => {
   const value = await req.tx(async (t) => {
     const before = await getLetterhead(t);
-    const [row] = await app.TenantSetting.findOrCreate({ where: { key: 'letters.letterhead' }, defaults: { tenantId: req.auth.tenantId, value: req.body }, transaction: t });
-    await row.update({ value: req.body }, { transaction: t });
+    // The logo and signature images have their own routes; keep them when the text is saved.
+    const value = { ...req.body, logoFileId: before.logoFileId ?? null, signatureFileId: before.signatureFileId ?? null };
+    const [row] = await app.TenantSetting.findOrCreate({ where: { key: 'letters.letterhead' }, defaults: { tenantId: req.auth.tenantId, value }, transaction: t });
+    await row.update({ value }, { transaction: t });
     await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'letters.letterhead_update', entityType: 'setting', entityId: 'letters.letterhead', before, after: req.body, req });
-    return req.body;
+    return value;
+  });
+  return ok(res, value);
+}));
+
+// Letterhead logo and signature images (PNG or JPEG, up to 1 MB), printed on letters and offer letters.
+const imageKind = { params: z.object({ kind: z.enum(Object.keys(LETTERHEAD_IMAGES)) }) };
+lettersRouter.post('/settings/images/:kind', requirePermission('letters:configure'), upload.single('file'), validate(imageKind), asyncHandler(async (req, res) => {
+  if (!req.file) throw BadRequest('Choose an image', [{ path: 'file', message: 'Required' }]);
+  const mime = sniffImage(req.file.buffer);
+  if (!mime) throw BadRequest('Use a PNG or JPEG image', [{ path: 'file', message: 'PNG or JPEG only' }]);
+  if (req.file.size > 1024 * 1024) throw BadRequest('The image must be 1 MB or smaller', [{ path: 'file', message: 'Too large' }]);
+  const col = LETTERHEAD_IMAGES[req.params.kind];
+  const value = await req.tx(async (t) => {
+    const head = await getLetterhead(t);
+    const f = await saveUpload(req, t, { ...req.file, mimetype: mime }, { ownerType: 'OTHER', ownerId: null, category: req.params.kind === 'logo' ? 'Letterhead logo' : 'Letterhead signature', folder: 'letterhead' });
+    const next = { ...head, [col]: f.id };
+    const [row] = await app.TenantSetting.findOrCreate({ where: { key: 'letters.letterhead' }, defaults: { tenantId: req.auth.tenantId, value: next }, transaction: t });
+    await row.update({ value: next }, { transaction: t });
+    await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: `letters.letterhead_${req.params.kind}`, entityType: 'setting', entityId: 'letters.letterhead', after: { [col]: f.id }, req });
+    return next;
+  });
+  return ok(res, value);
+}));
+lettersRouter.get('/settings/images/:kind', requirePermission('letters:approve'), validate(imageKind), asyncHandler(async (req, res) => {
+  const f = await req.tx(async (t) => {
+    const id = (await getLetterhead(t))[LETTERHEAD_IMAGES[req.params.kind]];
+    return id ? app.File.findOne({ where: { id, deletedAt: null }, transaction: t }) : null;
+  });
+  if (!f) throw NotFound('Image');
+  return sendFile(res, f);
+}));
+lettersRouter.delete('/settings/images/:kind', requirePermission('letters:configure'), validate(imageKind), asyncHandler(async (req, res) => {
+  const col = LETTERHEAD_IMAGES[req.params.kind];
+  const value = await req.tx(async (t) => {
+    const head = await getLetterhead(t);
+    const next = { ...head, [col]: null };
+    const row = await app.TenantSetting.findOne({ where: { key: 'letters.letterhead' }, transaction: t });
+    if (row) await row.update({ value: next }, { transaction: t });
+    await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: `letters.letterhead_${req.params.kind}_remove`, entityType: 'setting', entityId: 'letters.letterhead', before: { [col]: head[col] ?? null }, req });
+    return next;
   });
   return ok(res, value);
 }));
@@ -182,7 +225,7 @@ async function buildContent(req, t, l, body) {
     code,
     content: {
       type: l.type, purpose: l.purpose, addressedTo: l.addressedTo, extraParagraph: body.extraParagraph ?? null, issuedOn: today,
-      company: { name: tenant.name, legalName: head.legalName || tenant.legalName || tenant.name, address: head.address, phone: head.phone, email: head.email, website: head.website, pan: head.pan },
+      company: { name: tenant.name, legalName: head.legalName || tenant.legalName || tenant.name, address: head.address, phone: head.phone, email: head.email, website: head.website, pan: head.pan, logoFileId: head.logoFileId ?? null, signatureFileId: head.signatureFileId ?? null },
       employee: {
         name: `${e.firstName} ${e.lastName}`, lastName: e.lastName, code: e.employeeCode, gender: e.gender, designation: e.designation?.name ?? null,
         department: e.department?.name ?? null, branch: e.branch?.name ?? null, joinedOn: e.joinedOn, exitedOn: e.exitedOn, employmentType: e.employmentType, contractEndOn: e.contractEndOn,
@@ -249,17 +292,17 @@ lettersRouter.post('/:id/revoke', requirePermission('letters:approve'), validate
 
 // --------------------------------------------------------------------------- PDF
 lettersRouter.get('/:id/pdf', requirePermission('letters:view'), validate(idParam), asyncHandler(async (req, res) => {
-  const { l, color } = await req.tx(async (t) => {
+  const { l, color, images } = await req.tx(async (t) => {
     const x = await loadLetter(req, t, req.params.id, req.scopes);
     if (x.status !== 'ISSUED') throw NotFound('Letter');
     if (x.revokedAt && x.employeeId === req.auth.principal.employeeId) throw Conflict('This letter was withdrawn by HR. Request a new one if you still need it.', 'REVOKED');
     await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'letter.download', entityType: 'letter_request', entityId: x.id, req });
     const branding = await app.TenantSetting.findOne({ where: { key: 'branding' }, transaction: t });
-    return { l: x, color: branding?.value?.primaryColor };
+    return { l: x, color: branding?.value?.primaryColor, images: await letterheadImages(t, x.content.company) };
   });
   const file = `${l.type.toLowerCase()}-letter-${l.reference.replace(/[^\w-]+/g, '-')}.pdf`;
   res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${file}"`, 'Cache-Control': 'private, no-store' });
-  renderLetterPdf(res, l.content, { color: /^#[0-9a-fA-F]{6}$/.test(color ?? '') ? color : undefined });
+  renderLetterPdf(res, l.content, { color: /^#[0-9a-fA-F]{6}$/.test(color ?? '') ? color : undefined, images });
 }));
 
 // --------------------------------------------------------------------------- public verification

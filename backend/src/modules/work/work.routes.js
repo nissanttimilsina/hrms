@@ -19,6 +19,8 @@ import { draftTaskDetails } from '../../services/ai/task-writer.js';
 import { reviewWaiting } from '../../services/ai/auto-review.js';
 import { SETTING as AI_REPORT_SETTING, aiReportReviewOn, reviewWaitingReports, queueReportReview } from '../../services/ai/report-review.js';
 import { aiConfig } from '../../services/ai/assistant.js';
+import { letterheadImages } from '../../services/letters.js';
+import { renderPerformancePdf } from '../../services/performance-pdf.js';
 import { dayPlan } from '../../services/work-plan.js';
 import { teamSummary, projectHealth } from '../../services/work-summary.js';
 import {
@@ -931,20 +933,37 @@ performanceRouter.get('/', requirePermission('work_reports:view'), validate({ qu
 }));
 
 /** One employee: indicators, weekly trend and recent feedback. Own record always allowed. */
-performanceRouter.get('/employees/:id', validate({ ...idParam, query: range.pick({ from: true, to: true }) }), asyncHandler(async (req, res) => {
+async function employeePerformance(req, t, from, to) {
   const td = today(req);
-  const from = req.query.from ?? addDays(td, -29);
-  const to = req.query.to ?? td;
-  const out = await req.tx(async (t) => {
-    const emp = await loadEmployee(t, req.params.id);
-    if (!emp) throw NotFound('Employee');
-    const own = emp.id === req.auth.principal.employeeId;
-    if (!own && !recordInScope(req.auth.grants.get('work_reports:view')?.scopes ?? [], req.auth.principal, emp)) throw NotFound('Employee');
-    const tz = req.auth.ctx.tenant.timezone;
-    const [row] = await performance(t, { ids: [emp.id], from, to, tz, today: td });
-    const trend = await weeklyTrend(t, emp.id, { weeks: 8, today: td, tz });
-    const feedback = await app.WorkReport.findAll({ where: { employeeId: emp.id, reviewedAt: { [Op.ne]: null } }, include: [{ model: app.User, as: 'reviewer', attributes: ['id', 'fullName'] }], order: [['reviewedAt', 'DESC']], limit: 8, transaction: t });
-    return { from, to, ...(row ?? {}), trend, feedback: feedback.map((f) => ({ id: f.id, date: f.reportDate, status: f.status, rating: f.rating, feedback: f.feedback, reviewer: f.reviewer?.fullName ?? null, at: f.reviewedAt })) };
+  const emp = await loadEmployee(t, req.params.id);
+  if (!emp) throw NotFound('Employee');
+  const own = emp.id === req.auth.principal.employeeId;
+  if (!own && !recordInScope(req.auth.grants.get('work_reports:view')?.scopes ?? [], req.auth.principal, emp)) throw NotFound('Employee');
+  const tz = req.auth.ctx.tenant.timezone;
+  const [row] = await performance(t, { ids: [emp.id], from, to, tz, today: td });
+  const trend = await weeklyTrend(t, emp.id, { weeks: 8, today: td, tz });
+  const feedback = await app.WorkReport.findAll({ where: { employeeId: emp.id, reviewedAt: { [Op.ne]: null } }, include: [{ model: app.User, as: 'reviewer', attributes: ['id', 'fullName'] }], order: [['reviewedAt', 'DESC']], limit: 8, transaction: t });
+  return { from, to, ...(row ?? {}), trend, feedback: feedback.map((f) => ({ id: f.id, date: f.reportDate, status: f.status, rating: f.rating, feedback: f.feedback, reviewer: f.reviewer?.fullName ?? null, at: f.reviewedAt })) };
+}
+const perfRange = (req) => { const td = today(req); return [req.query.from ?? addDays(td, -29), req.query.to ?? td]; };
+
+performanceRouter.get('/employees/:id', validate({ ...idParam, query: range.pick({ from: true, to: true }) }), asyncHandler(async (req, res) => {
+  const [from, to] = perfRange(req);
+  return ok(res, await req.tx((t) => employeePerformance(req, t, from, to)));
+}));
+
+/** The same page as a PDF on the company letterhead, e.g. for a review meeting or the personnel file. */
+performanceRouter.get('/employees/:id/pdf', validate({ ...idParam, query: range.pick({ from: true, to: true }) }), asyncHandler(async (req, res) => {
+  const [from, to] = perfRange(req);
+  if (from > to) throw BadRequest('The start date is after the end date');
+  const { data, head, images, color } = await req.tx(async (t) => {
+    const d = await employeePerformance(req, t, from, to);
+    const h = (await app.TenantSetting.findOne({ where: { key: 'letters.letterhead' }, transaction: t }))?.value ?? {};
+    const b = (await app.TenantSetting.findOne({ where: { key: 'branding' }, transaction: t }))?.value ?? {};
+    await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'performance.export_pdf', entityType: 'employee', entityId: req.params.id, after: { from, to }, req });
+    return { data: d, head: h, images: await letterheadImages(t, h), color: b.primaryColor };
   });
-  return ok(res, out);
+  const file = `performance-${(data.employee?.employeeCode ?? 'employee').replace(/[^\w-]+/g, '-')}-${from}-to-${to}.pdf`;
+  res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${file}"`, 'Cache-Control': 'private, no-store' });
+  renderPerformancePdf(res, { company: { name: req.auth.ctx.tenant.name, ...head }, data, color, images, generatedBy: req.auth.user?.fullName ?? null });
 }));
