@@ -438,7 +438,7 @@ Asked for by the owner: "something professional, long term, more than other syst
 
 ## 12b. Roadmap modules, stage 2 (branch `stage-2-roadmap`, pull request #2)
 
-The owner asked to "complete all the roadmap things" from the website, in this order, delivered as one merge and one deploy: assets → onboarding/offboarding → recruitment → helpdesk → training → performance appraisals → engagement → workforce planning → custom workflows. **The AI HR assistant stays on the roadmap** (his decision); nothing was built for it.
+The owner asked to "complete all the roadmap things" from the website, in this order, delivered as one merge and one deploy: assets → onboarding/offboarding → recruitment → helpdesk → training → performance appraisals → engagement → workforce planning → custom workflows. The AI HR assistant was later built separately (see §12f).
 
 **Shared pieces:**
 - Migration `014_talent_and_operations.sql`: all new tables with forced RLS (DO-block pattern), composite `(tenant_id, id)` foreign keys, grants. It also extends the `files.owner_type` check (`CANDIDATE_CV`, `HELPDESK_ATTACHMENT`, `TRAINING_CERTIFICATE`), adds engagement and workforce planning to existing BUSINESS plan entitlements, and grants existing permissions (assets, training) to existing companies' system roles — the seed alone only backfills *new* permissions.
@@ -464,6 +464,12 @@ The owner asked to "complete all the roadmap things" from the website, in this o
 **Website:** the nine modules are `available` in `features.js` with rewritten copy; `ai-hr-assistant` stays coming soon. The marketing mega-menu now lists more live items; it built cleanly but was not checked visually.
 
 **Website polish (pull request #3):** shorter hero with a lighter scene; a "one system" section linking the whole suite; scroll reveals (`Reveal`, `useInView` in `marketing/src/components/core.jsx`; only elements below the fold are hidden, so prerendered pages and no-JS visitors see everything) and count-up prices (`CountUp`) on the plan cards; the plan name on the dark Professional card was invisible and is fixed. Migration 015 updates the Professional and Business highlights to list the shipped modules, only where a Super Admin has not edited them. The `UI check` also opens the marketing site (`infrastructure/ci/marketing-screens.mjs`, served by `vite preview` on port 4176; use trailing-slash URLs there, because the preview server otherwise returns the homepage HTML for every path and React reports false hydration errors).
+
+## 12f. AI HR assistant
+
+- Built: `modules/assistant/assistant.routes.js` (`GET /assistant/status`, `POST /assistant/chat`, feature `ai_assistant`, 40 questions per person per hour) and `services/ai/assistant.js`. The model only calls read-only tools, and every tool is a request to this same API with the asking user's own session, so it sees exactly what that person can see. Provider: any OpenAI-compatible API (default Groq free tier; `AI_API_KEY`, optional `AI_BASE_URL`, `AI_MODEL`); falls back to an available model if the configured one is retired. Audit logs record which data it looked at, never the question. Page: `company-app/src/pages/Assistant.jsx`.
+- Tools: profile, leave balance/types/requests/calendar, holidays, attendance (own, daily, summary, rules), own payslips, own tasks, directory, dashboard, announcements, team performance, own expense claims and the expense approval queue, own letter requests, own assets, goals, own reviews and reviews to write, training, surveys, own helpdesk tickets, own requests and requests to approve, own onboarding. Tools tagged with a feature are offered only when the company has that module.
+- Tests: `tests/assistant.test.js` (7, with a fake provider).
 
 ## 13. Integrations
 
@@ -602,7 +608,7 @@ These notes describe the cloud workspace earlier sessions used. A new session ma
 - General data-retention settings for employee data.
 - MFA.
 - Custom domains for companies.
-- AI HR assistant (kept on the roadmap by the owner's decision). Everything else that was on the website roadmap shipped in stage 2 (§12b).
+- Everything on the website roadmap has shipped, including the AI HR assistant (§12f).
 - Job-board posting (the careers page is the company's own), e-signature of offer letters, a course content/LMS player in Training, survey reminders by email.
 
 **Needs real-world confirmation:**

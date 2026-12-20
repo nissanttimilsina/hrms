@@ -33,7 +33,7 @@ _Last updated: 28 Nov 2026. Includes the November requirements, work management,
 
 ## Features marked "Coming soon" on the website (not built)
 
-AI HR assistant only. Everything else from the roadmap shipped in stage 2 and is marked available.
+Nothing: the AI HR assistant has also shipped (HANDOVER §12f).
 
 The plan comparison table lists features as plan entitlements; a feature appears in the product only when it is built, and its website status changes at the same time.
 
@@ -52,4 +52,3 @@ The plan comparison table lists features as plan entitlements; a feature appears
 1. Deploy stage 2 and gather feedback from the `lishnu` workspace.
 2. MFA (TOTP) for Super Admin staff and company owners.
 3. Email reminders for surveys and reviews; logo upload for the letterhead.
-4. AI HR assistant, when the owner decides to build it.

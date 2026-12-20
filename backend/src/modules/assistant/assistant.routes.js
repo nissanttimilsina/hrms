@@ -33,7 +33,7 @@ assistantRouter.post('/chat', perUser, validate({ body: z.object({
   });
   let out;
   try {
-    out = await ask({ history: req.body.messages, callApi: apiCaller(req), who: { name, roles, companyName: req.auth.ctx.tenant.name, tz: req.auth.ctx.tenant.timezone } });
+    out = await ask({ history: req.body.messages, callApi: apiCaller(req), features: req.auth.ctx.features ?? [], who: { name, roles, companyName: req.auth.ctx.tenant.name, tz: req.auth.ctx.tenant.timezone } });
   } catch (e) {
     if (e.status) throw new AppError(e.status === 429 ? 429 : 502, 'AI_UNAVAILABLE', e.message);
     throw e;

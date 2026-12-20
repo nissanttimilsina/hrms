@@ -90,6 +90,25 @@ const TOOLS = {
   list_my_tasks: { def: fn('list_my_tasks', 'Tasks assigned to the user that are not done, with due dates and projects.'), call: () => ['/tasks', { view: 'mine', status: 'open', pageSize: 50 }] },
   search_people: { def: fn('search_people', 'Company directory search by name: designation, department, branch, work email, phone where visible.', { search: { type: 'string' } }, ['search']), call: (a) => ['/directory', pick(a, ['search'])] },
   get_dashboard: { def: fn('get_dashboard', "The user's home dashboard: today's status, pending approvals, announcements, birthdays."), call: () => ['/dashboard'] },
+  get_announcements: { def: fn('get_announcements', 'Company announcements and notices, newest first.'), call: () => ['/announcements'] },
+  get_team_performance: {
+    feature: 'tasks',
+    def: fn('get_team_performance', 'Performance indicators per person the user may see (managers and HR): tasks completed on time, overdue, daily reports, ratings, punctuality and score. Default last 30 days.', { from: DATE, to: DATE }),
+    call: (a) => ['/performance', pick(a, ['from', 'to'])],
+  },
+  list_my_expense_claims: { feature: 'expenses', def: fn('list_my_expense_claims', "The user's own expense claims: amount, status (submitted, approved, paid, rejected) and payout."), call: () => ['/expenses', { view: 'mine' }] },
+  expense_claims_to_approve: { feature: 'expenses', def: fn('expense_claims_to_approve', 'Expense claims waiting for the user to approve (managers and finance).'), call: () => ['/expenses', { view: 'queue' }] },
+  list_my_letter_requests: { def: fn('list_my_letter_requests', "The user's own requests for HR letters (employment, salary, experience, bank, NOC) and their status."), call: () => ['/letters', { view: 'mine' }] },
+  list_my_assets: { feature: 'assets', def: fn('list_my_assets', 'Company assets (laptop, phone, ID card…) currently issued to the user.'), call: () => ['/assets/mine'] },
+  list_my_goals: { feature: 'kpi_appraisal', def: fn('list_my_goals', "The user's goals (KPIs): target, weight, progress, due date."), call: () => ['/appraisals/goals'] },
+  list_my_appraisals: { feature: 'kpi_appraisal', def: fn('list_my_appraisals', "The user's own performance reviews (appraisals): cycle, status, due dates, final rating once signed off."), call: () => ['/appraisals', { view: 'mine' }] },
+  appraisals_to_review: { feature: 'kpi_appraisal', def: fn('appraisals_to_review', 'Performance reviews the user must write as a manager or reviewer, with their status.'), call: () => ['/appraisals', { view: 'review' }] },
+  get_my_training: { feature: 'training', def: fn('get_my_training', "The user's training: upcoming sessions, completed courses, certificates that expire and mandatory courses still to do."), call: () => ['/training/summary'] },
+  list_surveys: { feature: 'engagement', def: fn('list_surveys', 'Open and recent staff surveys, and whether the user still has to answer (myTurn).'), call: () => ['/engagement/surveys'] },
+  list_my_helpdesk_tickets: { feature: 'helpdesk', def: fn('list_my_helpdesk_tickets', "The user's own HR helpdesk tickets (questions to HR) and their status."), call: () => ['/helpdesk/tickets', { view: 'mine' }] },
+  list_my_requests: { feature: 'workflows', def: fn('list_my_requests', "The user's own requests made with the company's request forms (for example travel or purchase) and where each is waiting."), call: () => ['/workflows/requests', { view: 'mine' }] },
+  requests_to_approve: { feature: 'workflows', def: fn('requests_to_approve', 'Requests from the company request forms that are waiting for the user to approve.'), call: () => ['/workflows/requests', { view: 'approvals' }] },
+  get_my_onboarding: { feature: 'onboarding', def: fn('get_my_onboarding', "The user's own onboarding or exit checklist: steps, who does each, what is done."), call: () => ['/onboarding/mine'] },
 };
 const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o?.[k] !== undefined && o[k] !== null && o[k] !== '').map((k) => [k, o[k]]));
 
@@ -170,11 +189,13 @@ function systemPrompt({ name, companyName, roles, tz }) {
 /**
  * Run one assistant turn. history: [{ role: 'user'|'assistant', content }]. Returns { answer, used: [toolNames] }.
  */
-export async function ask({ history, callApi, who, fetchImpl = fetch }) {
+export async function ask({ history, callApi, who, features = null, fetchImpl = fetch }) {
   const messages = [{ role: 'system', content: systemPrompt(who) }, ...history.slice(-12)];
   const used = [];
+  // Offer only tools for modules the company has: fewer tools, better choices, and no dead ends.
+  const offered = Object.fromEntries(Object.entries(TOOLS).filter(([, t]) => !t.feature || !features || features.includes(t.feature)));
   for (let round = 0; round < 6; round += 1) {
-    const res = await aiChat({ messages, tools: Object.values(TOOLS).map((t) => t.def), tool_choice: 'auto', temperature: 0.2, max_tokens: 2500 }, { fetchImpl });
+    const res = await aiChat({ messages, tools: Object.values(offered).map((t) => t.def), tool_choice: 'auto', temperature: 0.2, max_tokens: 2500 }, { fetchImpl });
     if (!res.ok) {
       const text = await res.text().catch(() => '');
       logger.warn({ status: res.status, body: text.slice(0, 300) }, 'AI provider error');
@@ -188,7 +209,7 @@ export async function ask({ history, callApi, who, fetchImpl = fetch }) {
     if (!calls.length) return { answer: (msg.content ?? '').trim(), used };
     messages.push({ role: 'assistant', content: msg.content ?? '', tool_calls: calls });
     for (const c of calls) {
-      const tool = TOOLS[c.function?.name];
+      const tool = offered[c.function?.name];
       let result;
       if (!tool) result = { error: `Unknown tool ${c.function?.name}` };
       else {
@@ -208,5 +229,9 @@ export const TOOL_LABELS = {
   get_my_profile: 'your profile', get_my_leave_balance: 'your leave balance', get_leave_types: 'leave types', list_leave_requests: 'leave requests',
   who_is_on_leave: 'leave calendar', get_holidays: 'holidays', get_my_attendance: 'your attendance', get_attendance_on_day: 'daily attendance',
   get_attendance_summary: 'attendance summary', get_attendance_rules: 'attendance rules', get_my_payslips: 'your payslips', list_my_tasks: 'your tasks',
-  search_people: 'directory', get_dashboard: 'dashboard',
+  search_people: 'directory', get_dashboard: 'dashboard', get_announcements: 'announcements', get_team_performance: 'team performance',
+  list_my_expense_claims: 'your expense claims', expense_claims_to_approve: 'expense approvals', list_my_letter_requests: 'your letter requests',
+  list_my_assets: 'your assets', list_my_goals: 'your goals', list_my_appraisals: 'your reviews', appraisals_to_review: 'reviews to write',
+  get_my_training: 'your training', list_surveys: 'surveys', list_my_helpdesk_tickets: 'your helpdesk tickets', list_my_requests: 'your requests',
+  requests_to_approve: 'requests to approve', get_my_onboarding: 'your onboarding',
 };
