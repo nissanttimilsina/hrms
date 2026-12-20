@@ -3,12 +3,13 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ResponsiveContainer, ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, CartesianGrid, Legend } from 'recharts';
 import {
-  AlertTriangle, ArrowLeft, Calendar, Sparkles, CheckCircle2, CircleDot, Clock3, Flag, FolderKanban, GitPullRequest, LayoutGrid, List, MessageSquare, Plus, Send, Star, Trash2, X,
+  AlertTriangle, ArrowLeft, Calendar, CalendarDays, Repeat, Sparkles, CheckCircle2, CircleDot, Clock3, Flag, FolderKanban, GitPullRequest, LayoutGrid, List, MessageSquare, Plus, Send, Star, Trash2, X,
 } from 'lucide-react';
 import { Button, Card, CardBody, CardHeader, DataTable, Skeleton, EmptyState, Field, Input, Select, Textarea, Badge, Checkbox, Dialog, ConfirmDialog, useToast, cn } from '@hrms/shared-ui';
 import { api, useAuth, useList, useAction, FormDialog, PageHeader, dt, hours, timeOf, todayKtm, addDays } from '../lib.jsx';
 import { TaskGithub } from './Github.jsx';
 import { TaskChecklist, TaskDependencies, TimerButton, spent, AiDraftDialog } from './TaskExtras.jsx';
+import { TaskAttachments, TaskCalendar, RecurringBadge } from './TaskPlanning.jsx';
 
 // =========================================================================== shared bits
 export const STATUS = {
@@ -205,10 +206,11 @@ export function Tasks({ mineOnly }) {
       <PageHeader title={mineOnly ? 'My tasks' : 'Tasks'} description={mineOnly ? 'Everything assigned to you. Update progress here or in your daily report.' : 'Assign work, follow progress and see what is late.'}
         actions={<>
           <div className="flex rounded-lg border border-line bg-white p-0.5" role="group" aria-label="View">
-            {[['list', List, 'List'], ['board', LayoutGrid, 'Board']].map(([m, Ico, l]) => (
+            {[['list', List, 'List'], ['board', LayoutGrid, 'Board'], ['calendar', CalendarDays, 'Calendar']].map(([m, Ico, l]) => (
               <button key={m} type="button" onClick={() => switchMode(m)} aria-pressed={mode === m} className={cn('flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium', mode === m ? 'bg-ink-900 text-white' : 'text-ink-700 hover:bg-subtle')}><Ico className="size-4" />{l}</button>
             ))}
           </div>
+          <Button variant="secondary" onClick={() => nav('/tasks/recurring')}><Repeat className="size-4" />Repeating</Button>
           {a.can('tasks:create') && <Button onClick={() => setCreating(true)}><Plus className="size-4" />New task</Button>}
         </>} />
       {!mineOnly && views.length > 1 && (
@@ -225,14 +227,16 @@ export function Tasks({ mineOnly }) {
           ))}
         </div>
       )}
-      <div className="mb-4 flex flex-wrap gap-2">
+      <div className={cn('mb-4 flex flex-wrap gap-2', mode === 'calendar' && 'hidden')}>
         <Input placeholder="Search title or MJ-12…" className="max-w-xs" defaultValue={list.params.search ?? ''} onChange={(e) => list.set({ search: e.target.value || undefined })} aria-label="Search tasks" />
         {mode === 'list' && <div className="w-40"><Select aria-label="Status" value={list.params.status ?? ''} onChange={(e) => list.set({ status: e.target.value || undefined })} placeholder="Any status" options={[{ value: 'open', label: 'Open' }, ...Object.entries(STATUS).map(([value, s]) => ({ value, label: s.label }))]} /></div>}
         <div className="w-36"><Select aria-label="Priority" value={list.params.priority ?? ''} onChange={(e) => list.set({ priority: e.target.value || undefined })} placeholder="Any priority" options={Object.entries(PRIORITY).map(([value, p]) => ({ value, label: p.label }))} /></div>
         <div className="w-40"><Select aria-label="Due" value={list.params.due ?? ''} onChange={(e) => list.set({ due: e.target.value || undefined })} placeholder="Any due date" options={[{ value: 'overdue', label: 'Overdue' }, { value: 'today', label: 'Due today' }, { value: 'week', label: 'Next 7 days' }, { value: 'none', label: 'No due date' }]} /></div>
         {projects.length > 0 && <div className="w-44"><Select aria-label="Project" value={list.params.projectId ?? ''} onChange={(e) => list.set({ projectId: e.target.value || undefined })} placeholder="All projects" options={projects.map((p) => ({ value: p.id, label: p.name }))} /></div>}
       </div>
-      {mode === 'list' ? (
+      {mode === 'calendar' ? (
+        <TaskCalendar view={view} projectId={list.params.projectId} />
+      ) : mode === 'list' ? (
         <DataTable loading={list.loading} rows={list.rows} meta={list.meta} onPage={list.page} sort={list.params.sort} order={list.params.order} onSort={(sort, order) => list.set({ sort, order })}
           onRowClick={(r) => nav(`/tasks/${r.id}`)}
           empty={<EmptyState icon={<CheckCircle2 className="size-5" />} title={list.params.status === 'open' ? 'Nothing open here' : 'No tasks match'} description={a.can('tasks:create') ? 'Create a task and assign it to someone.' : 'Tasks assigned to you will appear here.'} action={a.can('tasks:create') && <Button size="sm" onClick={() => setCreating(true)}><Plus className="size-4" />New task</Button>} />}
@@ -303,6 +307,7 @@ function activityText(a) {
   if (a.kind === 'EDITED') return a.body ? a.body[0].toLowerCase() + a.body.slice(1) : '';
   if (a.kind === 'REPORT') return 'logged work in a daily report';
   if (a.kind === 'GITHUB') return 'linked work';
+  if (a.kind === 'ATTACHMENT') return a.body ? a.body[0].toLowerCase() + a.body.slice(1) : 'changed the files';
   return 'commented';
 }
 
@@ -350,7 +355,7 @@ export function TaskDetail() {
         <div className="space-y-5">
           <Card>
             <CardBody className="space-y-4 py-5">
-              <div className="flex flex-wrap items-center gap-2 text-sm"><span className="rounded-md bg-ink-900 px-2 py-0.5 text-xs font-semibold tracking-wide text-white">{t.key}</span><StatusPill value={t.status} /><PriorityFlag value={t.priority} />{t.overdue && <Badge tone="danger">Overdue</Badge>}{t.requiresReview && <Badge tone="brand">Needs review</Badge>}</div>
+              <div className="flex flex-wrap items-center gap-2 text-sm"><span className="rounded-md bg-ink-900 px-2 py-0.5 text-xs font-semibold tracking-wide text-white">{t.key}</span><StatusPill value={t.status} /><PriorityFlag value={t.priority} />{t.overdue && <Badge tone="danger">Overdue</Badge>}{t.requiresReview && <Badge tone="brand">Needs review</Badge>}<RecurringBadge task={t} /></div>
               <div>
                 <h1 className="text-xl font-semibold text-ink-900">{t.title}</h1>
                 {orderLine(t) && <p className="mt-1 text-sm text-ink-500">{orderLine(t)}</p>}
@@ -367,6 +372,7 @@ export function TaskDetail() {
           </Card>
 
           <TaskChecklist task={t} canUpdate={ab.canUpdate && open} onChange={refresh} />
+          <TaskAttachments task={t} onChange={refresh} />
           <TaskDependencies task={t} canManage={ab.canManage} onChange={refresh} />
 
           {ab.canUpdate && open && !t.checklist?.length && (
@@ -398,7 +404,7 @@ export function TaskDetail() {
                     <li key={x.id} className="relative">
                       <span className={cn('absolute -left-[33px] grid size-6 place-items-center rounded-full border-2 border-white', x.kind === 'COMMENT' ? 'bg-brand-100 text-brand-700' : x.kind === 'REPORT' ? 'bg-success-50 text-success-700' : 'bg-subtle text-ink-500')}><Ico className="size-3" /></span>
                       <p className="text-sm text-ink-700"><span className="font-medium text-ink-900">{x.author?.name ?? (x.body?.startsWith('AI review') ? 'AI reviewer' : x.kind === 'GITHUB' || x.body?.startsWith('By GitHub') ? 'GitHub' : 'System')}</span> {activityText(x)} <span className="text-xs text-ink-400">· {dt(x.at, true)}</span></p>
-                      {x.body && x.kind !== 'EDITED' && <p className={cn('mt-1.5 whitespace-pre-wrap text-sm', x.kind === 'COMMENT' ? 'rounded-lg bg-canvas px-3 py-2 text-ink-900' : 'text-ink-500')}>{x.body}</p>}
+                      {x.body && !['EDITED', 'ATTACHMENT'].includes(x.kind) && <p className={cn('mt-1.5 whitespace-pre-wrap text-sm', x.kind === 'COMMENT' ? 'rounded-lg bg-canvas px-3 py-2 text-ink-900' : 'text-ink-500')}>{x.body}</p>}
                     </li>
                   );
                 })}
