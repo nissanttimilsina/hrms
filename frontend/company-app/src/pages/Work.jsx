@@ -3,12 +3,14 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ResponsiveContainer, ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, CartesianGrid, Legend } from 'recharts';
 import {
-  AlertTriangle, ArrowLeft, Calendar, Sparkles, CheckCircle2, CircleDot, Clock3, Flag, FolderKanban, GitPullRequest, LayoutGrid, List, MessageSquare, Plus, Send, Star, Trash2, X,
+  AlertTriangle, ArrowLeft, Calendar, CalendarDays, Repeat, Sparkles, CheckCircle2, CircleDot, Clock3, Flag, FolderKanban, GitPullRequest, LayoutGrid, List, MessageSquare, Plus, Send, Star, Trash2, X, Download,
 } from 'lucide-react';
 import { Button, Card, CardBody, CardHeader, DataTable, Skeleton, EmptyState, Field, Input, Select, Textarea, Badge, Checkbox, Dialog, ConfirmDialog, useToast, cn } from '@hrms/shared-ui';
 import { api, useAuth, useList, useAction, FormDialog, PageHeader, dt, hours, timeOf, todayKtm, addDays } from '../lib.jsx';
 import { TaskGithub } from './Github.jsx';
 import { TaskChecklist, TaskDependencies, TimerButton, spent, AiDraftDialog } from './TaskExtras.jsx';
+import { TaskAttachments, TaskCalendar, RecurringBadge } from './TaskPlanning.jsx';
+import { useDownload } from './kit.jsx';
 
 // =========================================================================== shared bits
 export const STATUS = {
@@ -54,6 +56,8 @@ export function DueLabel({ task, short }) {
   if (open && d < 0) return <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium text-danger-600"><AlertTriangle className="size-3.5" />{short ? `${-d}d late` : `Overdue by ${-d} day${d === -1 ? '' : 's'}`}</span>;
   if (open && d === 0) return <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium text-warning-700"><Clock3 className="size-3.5" />Due today</span>;
   if (open && d === 1) return <span className="whitespace-nowrap text-xs text-ink-700">Due tomorrow</span>;
+  if (short && open && d > 1 && d <= 14) return <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-ink-500"><Calendar className="size-3.5" />In {d} days</span>;
+  if (short) return <span className="inline-flex min-w-0 items-center gap-1 text-xs text-ink-500"><Calendar className="size-3.5 shrink-0" /><span className="truncate">{dt(task.dueOn)}</span></span>;
   return <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-ink-500"><Calendar className="size-3.5" />{dt(task.dueOn)}</span>;
 }
 export const Stars = ({ value, size = 'size-4' }) => (
@@ -205,10 +209,11 @@ export function Tasks({ mineOnly }) {
       <PageHeader title={mineOnly ? 'My tasks' : 'Tasks'} description={mineOnly ? 'Everything assigned to you. Update progress here or in your daily report.' : 'Assign work, follow progress and see what is late.'}
         actions={<>
           <div className="flex rounded-lg border border-line bg-white p-0.5" role="group" aria-label="View">
-            {[['list', List, 'List'], ['board', LayoutGrid, 'Board']].map(([m, Ico, l]) => (
+            {[['list', List, 'List'], ['board', LayoutGrid, 'Board'], ['calendar', CalendarDays, 'Calendar']].map(([m, Ico, l]) => (
               <button key={m} type="button" onClick={() => switchMode(m)} aria-pressed={mode === m} className={cn('flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium', mode === m ? 'bg-ink-900 text-white' : 'text-ink-700 hover:bg-subtle')}><Ico className="size-4" />{l}</button>
             ))}
           </div>
+          <Button variant="secondary" onClick={() => nav('/tasks/recurring')}><Repeat className="size-4" />Repeating</Button>
           {a.can('tasks:create') && <Button onClick={() => setCreating(true)}><Plus className="size-4" />New task</Button>}
         </>} />
       {!mineOnly && views.length > 1 && (
@@ -219,20 +224,22 @@ export function Tasks({ mineOnly }) {
       {sum && (
         <div className="mb-4 grid grid-cols-3 gap-2 lg:grid-cols-6">
           {chips.map(([l, n, f, cls]) => (
-            <button key={l} type="button" onClick={() => { if (mode === 'board') switchMode('list'); list.set(f); }} className="rounded-lg border border-line bg-white px-3 py-2.5 text-left transition-colors hover:border-brand-500">
-              <p className={cn('text-xl font-semibold tabular-nums text-ink-900', n > 0 && cls)}>{n}</p><p className="text-xs text-ink-500">{l}</p>
+            <button key={l} type="button" onClick={() => { if (mode === 'board') switchMode('list'); list.set(f); }} className={cn('rounded-lg border bg-white px-3 py-2.5 text-left shadow-card transition-colors hover:border-brand-500', n > 0 && cls === 'text-danger-600' ? 'border-danger-600/25' : 'border-line')}>
+              <p className={cn('text-xl font-semibold tabular-nums', n > 0 && cls ? cls : 'text-ink-900')}>{n}</p><p className="text-xs text-ink-500">{l}</p>
             </button>
           ))}
         </div>
       )}
-      <div className="mb-4 flex flex-wrap gap-2">
+      <div className={cn('mb-4 flex flex-wrap gap-2', mode === 'calendar' && 'hidden')}>
         <Input placeholder="Search title or MJ-12…" className="max-w-xs" defaultValue={list.params.search ?? ''} onChange={(e) => list.set({ search: e.target.value || undefined })} aria-label="Search tasks" />
         {mode === 'list' && <div className="w-40"><Select aria-label="Status" value={list.params.status ?? ''} onChange={(e) => list.set({ status: e.target.value || undefined })} placeholder="Any status" options={[{ value: 'open', label: 'Open' }, ...Object.entries(STATUS).map(([value, s]) => ({ value, label: s.label }))]} /></div>}
         <div className="w-36"><Select aria-label="Priority" value={list.params.priority ?? ''} onChange={(e) => list.set({ priority: e.target.value || undefined })} placeholder="Any priority" options={Object.entries(PRIORITY).map(([value, p]) => ({ value, label: p.label }))} /></div>
         <div className="w-40"><Select aria-label="Due" value={list.params.due ?? ''} onChange={(e) => list.set({ due: e.target.value || undefined })} placeholder="Any due date" options={[{ value: 'overdue', label: 'Overdue' }, { value: 'today', label: 'Due today' }, { value: 'week', label: 'Next 7 days' }, { value: 'none', label: 'No due date' }]} /></div>
         {projects.length > 0 && <div className="w-44"><Select aria-label="Project" value={list.params.projectId ?? ''} onChange={(e) => list.set({ projectId: e.target.value || undefined })} placeholder="All projects" options={projects.map((p) => ({ value: p.id, label: p.name }))} /></div>}
       </div>
-      {mode === 'list' ? (
+      {mode === 'calendar' ? (
+        <TaskCalendar view={view} projectId={list.params.projectId} />
+      ) : mode === 'list' ? (
         <DataTable loading={list.loading} rows={list.rows} meta={list.meta} onPage={list.page} sort={list.params.sort} order={list.params.order} onSort={(sort, order) => list.set({ sort, order })}
           onRowClick={(r) => nav(`/tasks/${r.id}`)}
           empty={<EmptyState icon={<CheckCircle2 className="size-5" />} title={list.params.status === 'open' ? 'Nothing open here' : 'No tasks match'} description={a.can('tasks:create') ? 'Create a task and assign it to someone.' : 'Tasks assigned to you will appear here.'} action={a.can('tasks:create') && <Button size="sm" onClick={() => setCreating(true)}><Plus className="size-4" />New task</Button>} />}
@@ -256,35 +263,47 @@ export function Tasks({ mineOnly }) {
   );
 }
 
+const COLUMN_TOP = { TODO: 'border-t-ink-400', IN_PROGRESS: 'border-t-brand-600', BLOCKED: 'border-t-danger-600', IN_REVIEW: 'border-t-warning-600', DONE: 'border-t-success-600' };
+
 function Board({ tasks, loading, onOpen, onMove, showAssignee }) {
   const [drag, setDrag] = useState(null);
   const [over, setOver] = useState(null);
   if (loading) return <div className="grid gap-3 md:grid-cols-5">{BOARD.map((s) => <Skeleton key={s} className="h-80" />)}</div>;
   return (
-    <div className="grid gap-3 overflow-x-auto pb-2 md:grid-cols-5">
+    // Phones: one column at a time, swipe sideways. Desktop: five columns side by side.
+    <div className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-3 md:mx-0 md:grid md:snap-none md:grid-cols-5 md:overflow-visible md:px-0">
       {BOARD.map((s) => {
         const items = tasks.filter((t) => t.status === s);
+        const late = items.filter((t) => t.overdue).length;
         return (
           <section key={s} aria-label={STATUS[s].label}
             onDragOver={(e) => { e.preventDefault(); setOver(s); }} onDragLeave={() => setOver(null)}
             onDrop={(e) => { e.preventDefault(); setOver(null); if (drag) onMove(drag, s); setDrag(null); }}
-            className={cn('flex min-h-64 min-w-52 flex-col rounded-xl border bg-canvas p-2 transition-colors', over === s ? 'border-brand-500 bg-brand-50/50' : 'border-line')}>
-            <header className="flex items-center justify-between px-1.5 pb-2 pt-1">
-              <span className="flex items-center gap-2 text-sm font-semibold text-ink-900"><span className={cn('size-2 rounded-full', STATUS[s].dot)} />{STATUS[s].label}</span>
-              <span className="rounded-full bg-white px-2 text-xs font-medium tabular-nums text-ink-500">{items.length}</span>
+            className={cn('flex min-h-64 w-[82vw] max-w-sm shrink-0 snap-start flex-col rounded-xl border border-t-[3px] bg-canvas p-2 transition-colors md:w-auto md:max-w-none md:shrink',
+              COLUMN_TOP[s], over === s ? 'border-brand-500 bg-brand-50/50' : 'border-line')}>
+            <header className="flex items-center justify-between gap-2 px-1.5 pb-2 pt-1">
+              <span className="flex min-w-0 items-center gap-2 text-sm font-semibold text-ink-900"><span className={cn('size-2 shrink-0 rounded-full', STATUS[s].dot)} /><span className="truncate">{STATUS[s].label}</span></span>
+              <span className="flex shrink-0 items-center gap-1">
+                {late > 0 && s !== 'DONE' && <span className="rounded-full bg-danger-50 px-1.5 text-[11px] font-medium text-danger-700" title={`${late} overdue`}>{late} late</span>}
+                <span className="rounded-full bg-white px-2 text-xs font-medium tabular-nums text-ink-500 ring-1 ring-line">{items.length}</span>
+              </span>
             </header>
             <div className="flex flex-1 flex-col gap-2">
               {items.map((t) => (
                 <button key={t.id} type="button" draggable onDragStart={() => setDrag(t)} onDragEnd={() => setDrag(null)} onClick={() => onOpen(t)}
-                  className={cn('rounded-lg border bg-white p-3 text-left shadow-card transition hover:border-brand-500', t.overdue ? 'border-danger-600/30' : 'border-line', drag?.id === t.id && 'opacity-50')}>
+                  className={cn('group min-w-0 rounded-lg border bg-white p-3 text-left shadow-card transition hover:-translate-y-px hover:border-brand-500 hover:shadow-md',
+                    t.overdue ? 'border-danger-600/30' : 'border-line', drag?.id === t.id && 'opacity-50')}>
                   <div className="flex items-center justify-between gap-2"><span className="text-[11px] font-medium text-ink-400">{t.key}</span><PriorityFlag value={t.priority} withLabel={false} /></div>
-                  <p className="mt-1 line-clamp-2 text-sm font-medium text-ink-900">{t.title}</p>
-                  {t.project && <p className="mt-1 flex items-center gap-1.5 text-xs text-ink-500"><span className="size-1.5 rounded-full" style={{ background: t.project.color }} />{t.project.name}</p>}
-                  {t.progress > 0 && t.status !== 'DONE' && <ProgressBar value={t.progress} className="mt-2.5" />}
-                  <div className="mt-2.5 flex items-center justify-between gap-2"><DueLabel task={t} short />{showAssignee && <Avatar name={t.assignee.name} className="size-6" />}</div>
+                  <p className={cn('mt-1 line-clamp-2 text-sm font-medium', s === 'DONE' ? 'text-ink-500' : 'text-ink-900 group-hover:text-brand-700')}>{t.title}</p>
+                  {t.project && <p className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-ink-500"><span className="size-1.5 shrink-0 rounded-full" style={{ background: t.project.color }} /><span className="truncate">{t.project.name}</span></p>}
+                  {t.progress > 0 && s !== 'DONE' && <div className="mt-2.5 flex items-center gap-2"><ProgressBar value={t.progress} className="flex-1" /><span className="text-[11px] tabular-nums text-ink-500">{t.progress}%</span></div>}
+                  <div className="mt-2.5 flex min-w-0 items-center justify-between gap-2">
+                    <span className="min-w-0">{s === 'DONE' ? <span className="inline-flex items-center gap-1 text-xs text-success-700"><CheckCircle2 className="size-3.5" />Done</span> : <DueLabel task={t} short />}</span>
+                    {showAssignee && <span className="shrink-0" title={t.assignee.name}><Avatar name={t.assignee.name} className="size-6" /></span>}
+                  </div>
                 </button>
               ))}
-              {!items.length && <p className="px-2 py-6 text-center text-xs text-ink-400">Drop tasks here</p>}
+              {!items.length && <p className="rounded-lg border border-dashed border-line px-2 py-6 text-center text-xs text-ink-400">{s === 'BLOCKED' ? 'Nothing blocked' : 'Drop tasks here'}</p>}
             </div>
           </section>
         );
@@ -303,6 +322,7 @@ function activityText(a) {
   if (a.kind === 'EDITED') return a.body ? a.body[0].toLowerCase() + a.body.slice(1) : '';
   if (a.kind === 'REPORT') return 'logged work in a daily report';
   if (a.kind === 'GITHUB') return 'linked work';
+  if (a.kind === 'ATTACHMENT') return a.body ? a.body[0].toLowerCase() + a.body.slice(1) : 'changed the files';
   return 'commented';
 }
 
@@ -350,7 +370,7 @@ export function TaskDetail() {
         <div className="space-y-5">
           <Card>
             <CardBody className="space-y-4 py-5">
-              <div className="flex flex-wrap items-center gap-2 text-sm"><span className="rounded-md bg-ink-900 px-2 py-0.5 text-xs font-semibold tracking-wide text-white">{t.key}</span><StatusPill value={t.status} /><PriorityFlag value={t.priority} />{t.overdue && <Badge tone="danger">Overdue</Badge>}{t.requiresReview && <Badge tone="brand">Needs review</Badge>}</div>
+              <div className="flex flex-wrap items-center gap-2 text-sm"><span className="rounded-md bg-ink-900 px-2 py-0.5 text-xs font-semibold tracking-wide text-white">{t.key}</span><StatusPill value={t.status} /><PriorityFlag value={t.priority} />{t.overdue && <Badge tone="danger">Overdue</Badge>}{t.requiresReview && <Badge tone="brand">Needs review</Badge>}<RecurringBadge task={t} /></div>
               <div>
                 <h1 className="text-xl font-semibold text-ink-900">{t.title}</h1>
                 {orderLine(t) && <p className="mt-1 text-sm text-ink-500">{orderLine(t)}</p>}
@@ -367,6 +387,7 @@ export function TaskDetail() {
           </Card>
 
           <TaskChecklist task={t} canUpdate={ab.canUpdate && open} onChange={refresh} />
+          <TaskAttachments task={t} onChange={refresh} />
           <TaskDependencies task={t} canManage={ab.canManage} onChange={refresh} />
 
           {ab.canUpdate && open && !t.checklist?.length && (
@@ -398,7 +419,7 @@ export function TaskDetail() {
                     <li key={x.id} className="relative">
                       <span className={cn('absolute -left-[33px] grid size-6 place-items-center rounded-full border-2 border-white', x.kind === 'COMMENT' ? 'bg-brand-100 text-brand-700' : x.kind === 'REPORT' ? 'bg-success-50 text-success-700' : 'bg-subtle text-ink-500')}><Ico className="size-3" /></span>
                       <p className="text-sm text-ink-700"><span className="font-medium text-ink-900">{x.author?.name ?? (x.body?.startsWith('AI review') ? 'AI reviewer' : x.kind === 'GITHUB' || x.body?.startsWith('By GitHub') ? 'GitHub' : 'System')}</span> {activityText(x)} <span className="text-xs text-ink-400">· {dt(x.at, true)}</span></p>
-                      {x.body && x.kind !== 'EDITED' && <p className={cn('mt-1.5 whitespace-pre-wrap text-sm', x.kind === 'COMMENT' ? 'rounded-lg bg-canvas px-3 py-2 text-ink-900' : 'text-ink-500')}>{x.body}</p>}
+                      {x.body && !['EDITED', 'ATTACHMENT'].includes(x.kind) && <p className={cn('mt-1.5 whitespace-pre-wrap text-sm', x.kind === 'COMMENT' ? 'rounded-lg bg-canvas px-3 py-2 text-ink-900' : 'text-ink-500')}>{x.body}</p>}
                     </li>
                   );
                 })}
@@ -609,18 +630,21 @@ function AiReportReview({ onDone }) {
     onError: (e) => toast.error('Could not review', e.message),
   });
   if (!can || !data) return null;
+  const state = !data.ai ? ['neutral', 'Not set up'] : data.enabled ? ['success', 'On'] : ['neutral', 'Off'];
   return (
     <Card className="mb-5">
       <CardBody className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center">
         <span className="grid size-10 shrink-0 place-items-center rounded-full bg-brand-50 text-brand-700"><Sparkles className="size-5" /></span>
         <div className="min-w-0 flex-1">
-          <p className="font-semibold text-ink-900">AI reviews daily reports</p>
-          <p className="text-sm text-ink-500">{!data.ai ? 'Needs the AI key on the server.' : data.enabled ? `On. Seconds after a report is submitted, the AI compares it with the day's tasks, timer and hours, gives 1 to 5 stars and feedback. You can still change the stars.${data.waiting ? ` ${data.waiting} waiting now.` : ''}` : 'Off. Turn it on to have every submitted report rated with stars and feedback automatically.'}</p>
+          <p className="flex flex-wrap items-center gap-2 font-semibold text-ink-900">AI review of daily reports <Badge tone={state[0]}>{state[1]}</Badge></p>
+          <p className="mt-0.5 text-sm text-ink-500">{!data.ai ? 'Not available on this server yet. Once the AI key is added, the AI can rate each submitted report with 1 to 5 stars and feedback.' : data.enabled ? `Seconds after a report is submitted, the AI compares it with the day's tasks, timer and hours, then gives 1 to 5 stars and feedback. You can still change the stars.${data.waiting ? ` ${data.waiting} waiting now.` : ''}` : "Turn it on to have every submitted report rated with stars and feedback automatically."}</p>
         </div>
-        <div className="flex shrink-0 items-center gap-3">
-          {data.enabled && data.ai && <Button size="sm" variant="secondary" loading={run.isPending} onClick={() => run.mutate()}>Review now</Button>}
-          <Button size="sm" variant={data.enabled ? 'secondary' : 'primary'} disabled={!data.ai} loading={set.isPending} onClick={() => set.mutate(!data.enabled)}>{data.enabled ? 'Turn off' : 'Turn on'}</Button>
-        </div>
+        {(data.ai || data.enabled) && (
+          <div className="flex shrink-0 items-center gap-3">
+            {data.enabled && data.ai && <Button size="sm" variant="secondary" loading={run.isPending} onClick={() => run.mutate()}>Review now</Button>}
+            <Button size="sm" variant={data.enabled ? 'secondary' : 'primary'} loading={set.isPending} onClick={() => set.mutate(!data.enabled)}>{data.enabled ? 'Turn off' : 'Turn on'}</Button>
+          </div>
+        )}
       </CardBody>
     </Card>
   );
@@ -641,10 +665,9 @@ export function WorkReports() {
             <div className="flex max-w-full gap-1 overflow-x-auto border-b border-line" role="tablist">
               {RTABS.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={list.params.status === k} onClick={() => list.set({ status: k })} className={cn('-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium', list.params.status === k ? 'border-brand-600 text-brand-700' : 'border-transparent text-ink-500 hover:text-ink-900')}>{l}</button>)}
             </div>
-            <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto">
-              <Input type="date" className="min-w-0 flex-1 sm:w-64 sm:flex-none" value={range.from} max={range.to} onChange={(e) => { const v = { ...range, from: e.target.value }; setRange(v); list.set(v); }} aria-label="From" />
-              <span className="text-ink-400">to</span>
-              <Input type="date" className="min-w-0 flex-1 sm:w-64 sm:flex-none" value={range.to} max={todayKtm()} onChange={(e) => { const v = { ...range, to: e.target.value }; setRange(v); list.set(v); }} aria-label="To" />
+            <div className="grid w-full grid-cols-1 gap-2 [&>*]:min-w-0 sm:flex sm:w-auto sm:items-center">
+              <label className="block text-xs font-medium text-ink-500 sm:flex sm:items-center sm:gap-2"><span className="mb-1 block sm:mb-0">From</span><Input type="date" className="w-full sm:w-72" value={range.from} max={range.to} onChange={(e) => { const v = { ...range, from: e.target.value }; setRange(v); list.set(v); }} /></label>
+              <label className="block text-xs font-medium text-ink-500 sm:flex sm:items-center sm:gap-2"><span className="mb-1 block sm:mb-0">To</span><Input type="date" className="w-full sm:w-72" value={range.to} max={todayKtm()} onChange={(e) => { const v = { ...range, to: e.target.value }; setRange(v); list.set(v); }} /></label>
             </div>
           </div>
           {list.loading ? <Skeleton className="h-64" /> : !list.rows.length ? (
@@ -835,6 +858,8 @@ export function EmployeePerformance({ self }) {
   const id = self ? a.employeeId : params.id;
   const nav = useNavigate();
   const [days, setDays] = useState(30);
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const download = useDownload();
   const from = addDays(todayKtm(), -(days - 1));
   const { data: d, isPending, error } = useQuery({ queryKey: ['emp-perf', id, days], queryFn: () => api.get(`/performance/employees/${id}?from=${from}&to=${todayKtm()}`), enabled: !!id });
   if (!id) return <EmptyState title="Not linked to an employee record" description="Ask HR to link your login to your employee profile." />;
@@ -850,7 +875,10 @@ export function EmployeePerformance({ self }) {
     <>
       {!self && <button type="button" onClick={() => nav(-1)} className="mb-3 inline-flex items-center gap-1.5 text-sm text-ink-500 hover:text-ink-900"><ArrowLeft className="size-4" />Back</button>}
       <PageHeader title={self ? 'My performance' : d.employee?.name ?? 'Performance'} description={self ? 'How your work is going, based on your tasks, daily reports, feedback and attendance.' : [d.employee?.designation, d.employee?.department].filter(Boolean).join(' · ')}
-        actions={<div className="flex rounded-lg border border-line bg-white p-0.5">{RANGES.map(([n, l]) => <button key={n} type="button" onClick={() => setDays(n)} className={cn('rounded-md px-3 py-1.5 text-sm font-medium', days === n ? 'bg-ink-900 text-white' : 'text-ink-700 hover:bg-subtle')}>{l}</button>)}</div>} />
+        actions={<>
+          <div className="flex rounded-lg border border-line bg-white p-0.5">{RANGES.map(([n, l]) => <button key={n} type="button" onClick={() => setDays(n)} className={cn('rounded-md px-3 py-1.5 text-sm font-medium', days === n ? 'bg-ink-900 text-white' : 'text-ink-700 hover:bg-subtle')}>{l}</button>)}</div>
+          <Button variant="secondary" loading={pdfBusy} onClick={async () => { setPdfBusy(true); await download(`/performance/employees/${id}/pdf?from=${from}&to=${todayKtm()}`, `performance-${d.employee?.employeeCode ?? 'me'}-${from}-to-${todayKtm()}.pdf`); setPdfBusy(false); }}><Download className="size-4" />PDF</Button>
+        </>} />
       <div className="grid grid-cols-1 [&>*]:min-w-0 gap-5 lg:grid-cols-[18rem_1fr]">
         <Card className="flex flex-col items-center justify-center p-6 text-center">
           <ScoreRing score={d.score} />

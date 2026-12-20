@@ -58,6 +58,13 @@ const clean = (b) => Object.fromEntries(Object.entries(b).map(([k, v]) => [k, v 
 const dateOnly = (b) => ({ ...b, ...['joinedOn', 'dateOfBirth', 'contractEndOn', 'probationEndOn'].reduce((o, k) => (b[k] ? { ...o, [k]: String(b[k]).slice(0, 10) } : o), {}) });
 
 // =========================================================================== employees
+const AVATAR_TONES = ['bg-brand-100 text-brand-700', 'bg-success-50 text-success-700', 'bg-warning-50 text-warning-700', 'bg-info-50 text-info-600', 'bg-danger-50 text-danger-700'];
+export function PersonAvatar({ first, last, className = 'size-9 text-xs' }) {
+  const init = `${first?.[0] ?? ''}${last?.[0] ?? ''}`.toUpperCase() || '?';
+  const tone = AVATAR_TONES[[...`${first}${last}`].reduce((n, c) => n + c.charCodeAt(0), 0) % AVATAR_TONES.length];
+  return <span aria-hidden="true" className={`grid shrink-0 place-items-center rounded-full font-semibold ${tone} ${className}`}>{init}</span>;
+}
+
 export function Employees() {
   const a = useAuth();
   const nav = useNavigate();
@@ -70,24 +77,57 @@ export function Employees() {
   const create = useAction((b) => api.post('/employees', clean(dateOnly(b))), { success: (r) => `${r.firstName} added as ${r.employeeCode}`, invalidate: ['/employees', ['employees-mini']], onDone: () => setDlg(null) });
   return (
     <>
-      <PageHeader title="Employees" description={list.meta ? `${list.meta.total} people` : ''} actions={<>
+      <PageHeader title="Employees" description={list.meta ? `${list.meta.total} ${list.meta.total === 1 ? 'person' : 'people'}${list.params.status || list.params.branchId || list.params.departmentId || list.params.search ? ' match the filters' : ''}` : ''} actions={<>
         {a.can('employees:export') && <Button variant="secondary" onClick={() => api.download('/employees/export', 'employees.csv')}>Export</Button>}
         {a.can('employees:import') && <Button variant="secondary" onClick={() => setDlg('import')}>Import</Button>}
         {a.can('employees:create') && <Button onClick={() => setDlg('create')}>Add employee</Button>}
       </>} />
       <Filters list={list} selects={[{ name: 'status', label: 'Any status', options: STATUSES }, { name: 'branchId', label: 'All branches', options: org.branches }, { name: 'departmentId', label: 'All departments', options: org.departments }]} />
+      <div className="hidden sm:block">
       <DataTable loading={list.loading} rows={list.rows} meta={list.meta} onPage={list.page} onRowClick={(r) => nav(`/employees/${r.id}`)}
         sort={list.params.sort} order={list.params.order} onSort={(sort, order) => list.set({ sort, order })}
         empty={<EmptyState title="No employees yet" description="Add your first employee or import them from Excel." action={a.can('employees:create') && <Button onClick={() => setDlg('create')}>Add employee</Button>} />}
         columns={[
-          { key: 'employeeCode', header: 'ID', sortable: true, width: 110 },
-          { key: 'firstName', header: 'Name', sortable: true, render: (r) => <><p className="font-medium text-ink-900">{fullName(r)}</p><p className="text-xs text-ink-400">{r.workEmail}</p></> },
-          { key: 'designation', header: 'Designation', render: (r) => r.designation?.name ?? '—' },
-          { key: 'departmentId', header: 'Department', render: (r) => org.nameOf(org.departments, r.departmentId) },
-          { key: 'branchId', header: 'Branch', render: (r) => org.nameOf(org.branches, r.branchId) },
+          { key: 'firstName', header: 'Name', sortable: true, render: (r) => (
+            <div className="flex min-w-52 items-center gap-3">
+              <PersonAvatar first={r.firstName} last={r.lastName} />
+              <div className="min-w-0"><p className="truncate font-medium text-ink-900">{fullName(r)}</p>{(r.designation?.name || r.workEmail) && <p className="truncate text-xs text-ink-500">{[r.designation?.name, r.workEmail].filter(Boolean).join(' · ')}</p>}</div>
+            </div>) },
+          { key: 'employeeCode', header: 'ID', sortable: true, width: 110, render: (r) => <span className="font-mono text-xs text-ink-700">{r.employeeCode}</span> },
+          { key: 'departmentId', header: 'Department', render: (r) => <><p className="text-ink-900">{org.nameOf(org.departments, r.departmentId)}</p><p className="text-xs text-ink-500">{org.nameOf(org.branches, r.branchId)}</p></> },
+          { key: 'phone', header: 'Mobile', render: (r) => <span className="whitespace-nowrap text-ink-700">{r.phone || '—'}</span> },
           { key: 'status', header: 'Status', render: (r) => <StatusBadge value={r.status} /> },
-          { key: 'joinedOn', header: 'Joined', sortable: true, render: (r) => dt(r.joinedOn) },
+          { key: 'joinedOn', header: 'Joined', sortable: true, render: (r) => <span className="whitespace-nowrap">{dt(r.joinedOn)}</span> },
         ]} />
+      </div>
+      {/* Phones: a card per person instead of a wide table */}
+      <div className="sm:hidden">
+        {list.loading ? <Skeleton className="h-64" /> : !list.rows.length ? (
+          <Card><EmptyState title="No employees found" description="Change the filters, or add an employee." /></Card>
+        ) : (
+          <ul className="space-y-2">
+            {list.rows.map((r) => (
+              <li key={r.id}>
+                <button type="button" onClick={() => nav(`/employees/${r.id}`)} className="flex w-full items-center gap-3 rounded-lg border border-line bg-white p-3 text-left shadow-card hover:border-brand-500">
+                  <PersonAvatar first={r.firstName} last={r.lastName} className="size-10 text-sm" />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center justify-between gap-2"><span className="truncate font-medium text-ink-900">{fullName(r)}</span><StatusBadge value={r.status} /></span>
+                    <span className="block truncate text-xs text-ink-500">{[r.employeeCode, r.designation?.name, org.nameOf(org.departments, r.departmentId)].filter((x) => x && x !== '—').join(' · ')}</span>
+                    <span className="block truncate text-xs text-ink-400">{org.nameOf(org.branches, r.branchId)} · Joined {dt(r.joinedOn)}</span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {list.meta && list.meta.totalPages > 1 && (
+          <div className="mt-3 flex items-center justify-between text-sm text-ink-500">
+            <Button size="sm" variant="secondary" disabled={list.meta.page <= 1} onClick={() => list.page(list.meta.page - 1)}>Previous</Button>
+            <span>Page {list.meta.page} of {list.meta.totalPages}</span>
+            <Button size="sm" variant="secondary" disabled={list.meta.page >= list.meta.totalPages} onClick={() => list.page(list.meta.page + 1)}>Next</Button>
+          </div>
+        )}
+      </div>
       <FormDialog open={dlg === 'create'} onClose={() => setDlg(null)} title="Add employee" description="An employee ID is generated automatically." initial={{ employmentType: 'PERMANENT', joinedOn: new Date().toISOString().slice(0, 10), ...(org.branches.length === 1 && { branchId: org.branches[0].value }) }}
         fields={employeeFields(org, managers, creators)} loading={create.isPending} error={create.error} onSubmit={(b) => create.mutate(b)} />
       {dlg === 'import' && <ImportDialog onClose={() => setDlg(null)} onDone={() => { setDlg(null); list.refetch(); }} />}

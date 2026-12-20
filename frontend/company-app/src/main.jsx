@@ -16,6 +16,7 @@ import { Reports } from './pages/Reports.jsx';
 import { Assets, AssetDetail, MyAssets } from './pages/Assets.jsx';
 import { Journeys, JourneyDetail, Checklists } from './pages/Onboarding.jsx';
 import { Jobs, JobDetail, CandidateDetail, Interviews, InterviewDetail, Careers, CareerJob } from './pages/Recruitment.jsx';
+import { OfferSign } from './pages/Esign.jsx';
 import { MyTickets, TicketDetail, HelpdeskQueue, HelpdeskSettings } from './pages/Helpdesk.jsx';
 import { MyTraining, TrainingAdmin, CourseDetail } from './pages/Training.jsx';
 import { MyGoals, MyAppraisals, AppraisalDetail, Appraisals, CycleDetail } from './pages/Appraisals.jsx';
@@ -24,6 +25,7 @@ import { Workforce, PlanDetail } from './pages/Workforce.jsx';
 import { Requests, RequestDetail, RequestForms } from './pages/Workflows.jsx';
 import { Devices } from './pages/Devices.jsx';
 import { Tasks, TaskDetail, DailyReport, WorkReports, WorkReportDetail, Performance, EmployeePerformance, Projects } from './pages/Work.jsx';
+import { RecurringTasks } from './pages/TaskPlanning.jsx';
 import { Assistant } from './pages/Assistant.jsx';
 import { Today } from './pages/Today.jsx';
 import { ProjectProgress } from './pages/TeamSummary.jsx';
@@ -155,6 +157,7 @@ function Shell() {
         <Route path="/verify/:code" element={<VerifyLetter />} />
         <Route path="/careers" element={<Careers />} />
         <Route path="/careers/:slug" element={<CareerJob />} />
+        <Route path="/offer/:token" element={<OfferSign />} />
         <Route path="*" element={<Login />} />
       </Routes>
     );
@@ -190,6 +193,7 @@ function Shell() {
             <Route path="/my-work/report" element={<DailyReport />} />
             <Route path="/my-work/performance" element={<EmployeePerformance self />} />
             <Route path="/tasks" element={<Tasks />} />
+            <Route path="/tasks/recurring" element={<RecurringTasks />} />
             <Route path="/tasks/:id" element={<TaskDetail />} />
             <Route path="/work-reports" element={<WorkReports />} />
             <Route path="/work-reports/:id" element={<WorkReportDetail />} />
@@ -234,6 +238,7 @@ function Shell() {
             <Route path="/reports" element={<Reports />} />
             <Route path="/careers" element={<Careers />} />
             <Route path="/careers/:slug" element={<CareerJob />} />
+            <Route path="/offer/:token" element={<OfferSign />} />
             <Route path="/me/assets" element={<MyAssets />} />
             <Route path="/assets" element={<Assets />} />
             <Route path="/assets/:id" element={<AssetDetail />} />

@@ -19,11 +19,16 @@ import { draftTaskDetails } from '../../services/ai/task-writer.js';
 import { reviewWaiting } from '../../services/ai/auto-review.js';
 import { SETTING as AI_REPORT_SETTING, aiReportReviewOn, reviewWaitingReports, queueReportReview } from '../../services/ai/report-review.js';
 import { aiConfig } from '../../services/ai/assistant.js';
+import { letterheadImages } from '../../services/letters.js';
+import { renderPerformancePdf } from '../../services/performance-pdf.js';
 import { dayPlan } from '../../services/work-plan.js';
 import { teamSummary, projectHealth } from '../../services/work-summary.js';
 import {
   startTimer, stopTimer, presentTimer, runningTimer, checklistOf, syncChecklistProgress, dependenciesOf, addDependency, notifyUnblocked, wrapUpDraft,
 } from '../../services/task-extras.js';
+import { nextRun, upcoming, runRule } from '../../services/task-recurrence.js';
+import { upload, checkAttachment, saveUpload, sendFile } from '../../services/uploads.js';
+import { addUsage } from '../../services/subscription.service.js';
 
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const idParam = { params: z.object({ id: z.string().uuid() }) };
@@ -36,7 +41,7 @@ function presentTask(k, extra = {}) {
   return {
     id: j.id, key: label(j), number: j.number, seq: j.seq ?? null, title: j.title, description: j.description, priority: j.priority, status: j.status,
     progress: j.progress, requiresReview: j.requiresReview, startOn: j.startOn, dueOn: j.dueOn, estimateHours: j.estimateHours != null ? Number(j.estimateHours) : null,
-    loggedHours: Number(j.loggedHours ?? 0), trackedMinutes: j.trackedMinutes ?? 0, tags: j.tags ?? [], blockedReason: j.blockedReason, completedAt: j.completedAt, createdAt: j.createdAt, updatedAt: j.updatedAt,
+    loggedHours: Number(j.loggedHours ?? 0), trackedMinutes: j.trackedMinutes ?? 0, tags: j.tags ?? [], recurrenceId: j.recurrenceId ?? null, blockedReason: j.blockedReason, completedAt: j.completedAt, createdAt: j.createdAt, updatedAt: j.updatedAt,
     assignee: j.assignee ? { id: j.assignee.id, name: name(j.assignee), employeeCode: j.assignee.employeeCode } : { id: j.assigneeId },
     project: j.project ? { id: j.project.id, name: j.project.name, color: j.project.color, code: j.project.code ?? null } : null,
     createdBy: j.creator ? { id: j.creator.id, name: j.creator.fullName } : { id: j.createdBy },
@@ -54,6 +59,8 @@ const taskList = z.object({
   assigneeId: z.string().uuid().optional(),
   projectId: z.string().uuid().optional(),
   due: z.enum(['overdue', 'today', 'week', 'none']).optional(),
+  dueFrom: DATE.optional(),                        // calendar: due dates in a range
+  dueTo: DATE.optional(),
   search: z.string().trim().max(100).optional(),
   sort: z.enum(['dueOn', 'priority', 'createdAt', 'updatedAt', 'number', 'progress', 'order']).default('dueOn'),
   order: z.enum(['asc', 'desc']).default('asc'),
@@ -92,6 +99,8 @@ tasksRouter.get('/', requirePermission('tasks:view'), validate({ query: taskList
     if (q.due === 'today') and.push({ dueOn: td });
     if (q.due === 'week') and.push({ dueOn: { [Op.between]: [td, addDays(td, 7)] } });
     if (q.due === 'none') and.push({ dueOn: null });
+    if (q.dueFrom) and.push({ dueOn: { [Op.gte]: q.dueFrom } });
+    if (q.dueTo) and.push({ dueOn: { [Op.lte]: q.dueTo } });
     if (q.search) {
       const n = Number(q.search.replace(/^t-/i, ''));
       const [ref] = /^[a-z][a-z0-9]{0,11}-\d+$/i.test(q.search) ? refsIn(q.search) : [];
@@ -231,6 +240,141 @@ tasksRouter.post('/timer/stop', requirePermission('tasks:edit'), asyncHandler(as
   return ok(res, { stopped: !!e, minutes: e?.minutes ?? 0 });
 }));
 
+// ---------------------------------------------------------------------------- recurring tasks
+const WEEKDAYS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+const ruleBody = z.object({
+  title: z.string().trim().min(2).max(200),
+  description: z.string().trim().max(10_000).nullable().optional(),
+  assigneeId: z.string().uuid().optional(),
+  projectId: z.string().uuid().nullable().optional(),
+  priority: z.enum(PRIORITIES).default('MEDIUM'),
+  estimateHours: z.coerce.number().min(0).max(999).nullable().optional(),
+  requiresReview: z.boolean().default(false),
+  tags: z.array(z.string().trim().min(1).max(30)).max(10).default([]),
+  checklist: z.array(z.string().trim().min(1).max(300)).max(50).default([]),
+  frequency: z.enum(['DAILY', 'WEEKLY', 'MONTHLY']),
+  everyN: z.coerce.number().int().min(1).max(52).default(1),
+  weekdays: z.array(z.enum(WEEKDAYS)).max(7).default([]),
+  monthDay: z.coerce.number().int().min(1).max(32).nullable().optional(),
+  monthCalendar: z.enum(['BS', 'AD']).default('BS'),
+  dueAfterDays: z.coerce.number().int().min(0).max(365).default(0),
+  startsOn: DATE,
+  endsOn: DATE.nullable().optional(),
+}).strict();
+const rulePatch = z.object({
+  title: z.string().trim().min(2).max(200), description: z.string().trim().max(10_000).nullable(), priority: z.enum(PRIORITIES),
+  estimateHours: z.coerce.number().min(0).max(999).nullable(), requiresReview: z.boolean(), tags: z.array(z.string().trim().min(1).max(30)).max(10),
+  checklist: z.array(z.string().trim().min(1).max(300)).max(50), dueAfterDays: z.coerce.number().int().min(0).max(365), endsOn: DATE.nullable(), active: z.boolean(),
+}).partial().strict();
+
+function checkRule(r) {
+  if (r.endsOn && r.endsOn < r.startsOn) throw BadRequest('The end date is before the start date', [{ path: 'endsOn', message: 'Must be on or after the start date' }]);
+  if (r.frequency === 'MONTHLY' && !r.monthDay) throw BadRequest('Choose the day of the month', [{ path: 'monthDay', message: 'Required' }]);
+  if (r.frequency !== 'MONTHLY') r.monthDay = null;
+  if (r.frequency === 'WEEKLY' && !r.weekdays.length) r.weekdays = [weekday(r.startsOn)];
+}
+const presentRule = (r, td) => {
+  const j = r.toJSON();
+  return {
+    id: j.id, title: j.title, description: j.description, priority: j.priority, estimateHours: j.estimateHours != null ? Number(j.estimateHours) : null, requiresReview: j.requiresReview,
+    tags: j.tags, checklist: j.checklist, frequency: j.frequency, everyN: j.everyN, weekdays: j.weekdays, monthDay: j.monthDay, monthCalendar: j.monthCalendar,
+    dueAfterDays: j.dueAfterDays, startsOn: j.startsOn, endsOn: j.endsOn, nextRunOn: j.active ? j.nextRunOn : null, lastRunOn: j.lastRunOn, runs: j.runs, active: j.active,
+    createdBy: j.createdBy, assignee: j.assignee ? { id: j.assignee.id, name: name(j.assignee) } : { id: j.assigneeId },
+    project: j.project ? { id: j.project.id, name: j.project.name, color: j.project.color } : null,
+    upcoming: j.active ? upcoming(r, td, 3) : [],
+  };
+};
+const ruleInclude = () => [{ model: app.Employee, as: 'assignee', attributes: EMP }, { model: app.Project, as: 'project', attributes: ['id', 'name', 'color'] }];
+async function visibleRules(req, t, where = {}) {
+  const ids = await employeeIdsInScope(t, req.auth.grants.get('tasks:view')?.scopes, req.auth.principal);
+  const scope = ids === null ? {} : { [Op.or]: [{ assigneeId: ids.length ? ids : ['00000000-0000-0000-0000-000000000000'] }, { createdBy: req.auth.userId }] };
+  return app.TaskRecurrence.findAll({ where: { deletedAt: null, ...where, ...scope }, include: ruleInclude(), order: [['createdAt', 'DESC']], transaction: t });
+}
+/** The creator, or someone who may assign tasks to the assignee, can change a schedule. */
+async function loadRule(req, t) {
+  const r = await app.TaskRecurrence.findOne({ where: { id: req.params.rid, deletedAt: null }, include: ruleInclude(), transaction: t, lock: { level: t.LOCK.UPDATE, of: app.TaskRecurrence } });
+  if (!r) throw NotFound('Repeating task');
+  if (r.createdBy === req.auth.userId) return r;
+  const own = r.assigneeId === req.auth.principal.employeeId;
+  if (!own && recordInScope(req.scopes, req.auth.principal, r.assignee)) return r;
+  if (own) throw Forbidden('Only the person who set up this schedule or your manager can change it');
+  throw NotFound('Repeating task');
+}
+
+tasksRouter.get('/recurring', requirePermission('tasks:view'), asyncHandler(async (req, res) => {
+  const td = today(req);
+  return ok(res, (await req.tx((t) => visibleRules(req, t))).map((r) => presentRule(r, td)));
+}));
+
+/** Dates a schedule would create next, for the form. */
+tasksRouter.post('/recurring/preview', requirePermission('tasks:create'), validate({ body: ruleBody.pick({ frequency: true, everyN: true, weekdays: true, monthDay: true, monthCalendar: true, startsOn: true, endsOn: true }) }), asyncHandler(async (req, res) => {
+  const r = { ...req.body };
+  checkRule(r);
+  return ok(res, { dates: upcoming(r, r.startsOn < today(req) ? today(req) : r.startsOn, 5) });
+}));
+
+/** Future dates of visible schedules in a range (max 62 days), for the calendar. Dates that already have a task are left out. */
+tasksRouter.get('/recurring/occurrences', requirePermission('tasks:view'), validate({ query: z.object({ from: DATE, to: DATE }).strict() }), asyncHandler(async (req, res) => {
+  const { from, to } = req.query;
+  if (to < from || addDays(from, 62) < to) throw BadRequest('Choose a range of up to 62 days');
+  const td = today(req);
+  const rules = await req.tx((t) => visibleRules(req, t, { active: true }));
+  const out = [];
+  for (const r of rules) {
+    const start = [from, td, r.lastRunOn ? addDays(r.lastRunOn, 1) : r.startsOn].sort().at(-1);
+    for (const date of upcoming(r, start, 62, to)) {
+      out.push({ date, recurrenceId: r.id, title: r.title, priority: r.priority, dueOn: addDays(date, r.dueAfterDays), assignee: r.assignee ? { id: r.assignee.id, name: name(r.assignee) } : null, project: r.project ? { id: r.project.id, name: r.project.name, color: r.project.color } : null });
+    }
+  }
+  return ok(res, out.sort((a, b) => a.date.localeCompare(b.date)));
+}));
+
+tasksRouter.post('/recurring', requirePermission('tasks:create'), validate({ body: ruleBody }), asyncHandler(async (req, res) => {
+  const b = { ...req.body };
+  checkRule(b);
+  const assigneeId = b.assigneeId ?? req.auth.principal.employeeId;
+  if (!assigneeId) throw BadRequest('Choose who the task is for', [{ path: 'assigneeId', message: 'Required' }]);
+  const td = today(req);
+  const out = await req.tx(async (t) => {
+    const assignee = await loadEmployee(t, assigneeId);
+    if (!assignee) throw BadRequest('Employee not found', [{ path: 'assigneeId', message: 'Not found' }]);
+    if (!recordInScope(req.scopes, req.auth.principal, assignee)) throw Forbidden('You can only assign tasks to people you manage', 'OUT_OF_SCOPE');
+    if (b.projectId && !(await app.Project.count({ where: { id: b.projectId, deletedAt: null }, transaction: t }))) throw BadRequest('Project not found', [{ path: 'projectId', message: 'Not found' }]);
+    const first = nextRun(b, b.startsOn < td ? td : b.startsOn);
+    if (!first) throw BadRequest('This schedule never creates a task. Check the dates.', [{ path: 'endsOn', message: 'No dates match' }]);
+    const r = await app.TaskRecurrence.create({ ...b, assigneeId, tenantId: req.auth.tenantId, createdBy: req.auth.userId, nextRunOn: first }, { transaction: t });
+    if (first <= td) await runRule(t, r, td); // starts today: create today's task now
+    await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'task_recurrence.create', entityType: 'task_recurrence', entityId: r.id, after: { title: r.title, frequency: r.frequency, assigneeId }, req });
+    return app.TaskRecurrence.findByPk(r.id, { include: ruleInclude(), transaction: t });
+  });
+  return created(res, presentRule(out, td));
+}));
+
+tasksRouter.patch('/recurring/:rid', requirePermission('tasks:create'), validate({ params: z.object({ rid: z.string().uuid() }), body: rulePatch }), asyncHandler(async (req, res) => {
+  const td = today(req);
+  const out = await req.tx(async (t) => {
+    const r = await loadRule(req, t);
+    const patch = { ...req.body };
+    if (patch.endsOn && patch.endsOn < r.startsOn) throw BadRequest('The end date is before the start date', [{ path: 'endsOn', message: 'Must be on or after the start date' }]);
+    Object.assign(r, patch);
+    // Resuming or moving the end date: work out the next date again from today, never back-filling missed days.
+    if ('active' in patch || 'endsOn' in patch) r.nextRunOn = nextRun(r, [td, r.lastRunOn ? addDays(r.lastRunOn, 1) : r.startsOn].sort().at(-1));
+    await r.save({ transaction: t });
+    await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'task_recurrence.update', entityType: 'task_recurrence', entityId: r.id, after: patch, req });
+    return r;
+  });
+  return ok(res, presentRule(out, td));
+}));
+
+tasksRouter.delete('/recurring/:rid', requirePermission('tasks:create'), validate({ params: z.object({ rid: z.string().uuid() }) }), asyncHandler(async (req, res) => {
+  await req.tx(async (t) => {
+    const r = await loadRule(req, t);
+    await r.update({ deletedAt: new Date(), active: false }, { transaction: t }); // tasks already created stay
+    await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'task_recurrence.delete', entityType: 'task_recurrence', entityId: r.id, before: { title: r.title }, req });
+  });
+  return ok(res, { deleted: true });
+}));
+
 async function loadTask(req, t) {
   const k = await app.Task.findOne({ where: { id: req.params.id, deletedAt: null }, include: include(), transaction: t });
   if (!k) throw NotFound('Task');
@@ -252,9 +396,59 @@ tasksRouter.get('/:id', requirePermission('tasks:view'), validate(idParam), asyn
       reportEntries, github,
       projectSize: k.projectId ? await app.Task.count({ where: { projectId: k.projectId, deletedAt: null }, transaction: t }) : null,
       checklist: await checklistOf(t, k.id),
+      attachments: await attachmentsOf(t, k.id),
+      recurrence: k.recurrenceId ? await app.TaskRecurrence.findByPk(k.recurrenceId, { attributes: ['id', 'frequency', 'everyN', 'active', 'deletedAt'], transaction: t }).then((r) => r && { id: r.id, frequency: r.frequency, everyN: r.everyN, active: r.active && !r.deletedAt }) : null,
       ...(await dependenciesOf(t, k.id)),
       timer: ab.isAssignee ? await (async () => { const r = await runningTimer(t, req.auth.principal.employeeId); return r?.taskId === k.id ? { startedAt: r.startedAt } : null; })() : null,
     });
+  });
+  return ok(res, out);
+}));
+
+// ---------------------------------------------------------------------------- attachments
+const ATTACH_MAX = 20;
+const presentFile = (f) => ({ id: f.id, filename: f.filename, mimeType: f.mimeType, sizeBytes: Number(f.sizeBytes), uploadedBy: f.uploader ? { id: f.uploader.id, name: f.uploader.fullName } : { id: f.uploadedBy }, createdAt: f.createdAt });
+const attachmentsOf = async (t, taskId) => (await app.File.findAll({
+  where: { ownerType: 'TASK_ATTACHMENT', ownerId: taskId, deletedAt: null }, include: [{ model: app.User, as: 'uploader', attributes: ['id', 'fullName'] }], order: [['createdAt', 'ASC']], transaction: t,
+})).map(presentFile);
+
+/** Anyone who can see the task can attach a file (screenshots, documents); the uploader or a manager can remove it. */
+tasksRouter.post('/:id/attachments', requirePermission('tasks:view'), upload.single('file'), validate(idParam), asyncHandler(async (req, res) => {
+  if (!req.file) throw BadRequest('Choose a file', [{ path: 'file', message: 'Required' }]);
+  const mime = checkAttachment(req.file);
+  const out = await req.tx(async (t) => {
+    const { k } = await loadTask(req, t);
+    if ((await app.File.count({ where: { ownerType: 'TASK_ATTACHMENT', ownerId: k.id, deletedAt: null }, transaction: t })) >= ATTACH_MAX) throw BadRequest(`A task can have up to ${ATTACH_MAX} files`);
+    const f = await saveUpload(req, t, { ...req.file, mimetype: mime }, { ownerType: 'TASK_ATTACHMENT', ownerId: k.id, category: 'Task attachment', folder: 'tasks' });
+    await logActivity(t, req, k, 'ATTACHMENT', { body: `Attached ${f.filename}`, to: { fileId: f.id } });
+    await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'task.attachment_add', entityType: 'task', entityId: k.id, after: { fileId: f.id, filename: f.filename }, req });
+    await notifyTaskPeople(t, req, k, { to: ['assignee', 'creator'], title: `${req.auth.user.fullName} attached a file to ${label(k)}`, body: f.filename });
+    return attachmentsOf(t, k.id);
+  });
+  return created(res, out);
+}));
+
+tasksRouter.get('/:id/attachments/:fileId', requirePermission('tasks:view'), validate({ params: z.object({ id: z.string().uuid(), fileId: z.string().uuid() }) }), asyncHandler(async (req, res) => {
+  const f = await req.tx(async (t) => {
+    const { k } = await loadTask(req, t);
+    const file = await app.File.findOne({ where: { id: req.params.fileId, ownerType: 'TASK_ATTACHMENT', ownerId: k.id, deletedAt: null }, transaction: t });
+    if (!file) throw NotFound('File');
+    return file;
+  });
+  return sendFile(res, f);
+}));
+
+tasksRouter.delete('/:id/attachments/:fileId', requirePermission('tasks:view'), validate({ params: z.object({ id: z.string().uuid(), fileId: z.string().uuid() }) }), asyncHandler(async (req, res) => {
+  const out = await req.tx(async (t) => {
+    const { k, ab } = await loadTask(req, t);
+    const file = await app.File.findOne({ where: { id: req.params.fileId, ownerType: 'TASK_ATTACHMENT', ownerId: k.id, deletedAt: null }, transaction: t });
+    if (!file) throw NotFound('File');
+    if (file.uploadedBy !== req.auth.userId && !ab.canManage) throw Forbidden('Only the person who attached it or a manager can remove this file');
+    await file.update({ deletedAt: new Date() }, { transaction: t });
+    await addUsage(req.auth.tenantId, 'storage_bytes', -Number(file.sizeBytes), t);
+    await logActivity(t, req, k, 'ATTACHMENT', { body: `Removed ${file.filename}`, from: { fileId: file.id } });
+    await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'task.attachment_remove', entityType: 'task', entityId: k.id, before: { fileId: file.id, filename: file.filename }, req });
+    return attachmentsOf(t, k.id);
   });
   return ok(res, out);
 }));
@@ -931,20 +1125,37 @@ performanceRouter.get('/', requirePermission('work_reports:view'), validate({ qu
 }));
 
 /** One employee: indicators, weekly trend and recent feedback. Own record always allowed. */
-performanceRouter.get('/employees/:id', validate({ ...idParam, query: range.pick({ from: true, to: true }) }), asyncHandler(async (req, res) => {
+async function employeePerformance(req, t, from, to) {
   const td = today(req);
-  const from = req.query.from ?? addDays(td, -29);
-  const to = req.query.to ?? td;
-  const out = await req.tx(async (t) => {
-    const emp = await loadEmployee(t, req.params.id);
-    if (!emp) throw NotFound('Employee');
-    const own = emp.id === req.auth.principal.employeeId;
-    if (!own && !recordInScope(req.auth.grants.get('work_reports:view')?.scopes ?? [], req.auth.principal, emp)) throw NotFound('Employee');
-    const tz = req.auth.ctx.tenant.timezone;
-    const [row] = await performance(t, { ids: [emp.id], from, to, tz, today: td });
-    const trend = await weeklyTrend(t, emp.id, { weeks: 8, today: td, tz });
-    const feedback = await app.WorkReport.findAll({ where: { employeeId: emp.id, reviewedAt: { [Op.ne]: null } }, include: [{ model: app.User, as: 'reviewer', attributes: ['id', 'fullName'] }], order: [['reviewedAt', 'DESC']], limit: 8, transaction: t });
-    return { from, to, ...(row ?? {}), trend, feedback: feedback.map((f) => ({ id: f.id, date: f.reportDate, status: f.status, rating: f.rating, feedback: f.feedback, reviewer: f.reviewer?.fullName ?? null, at: f.reviewedAt })) };
+  const emp = await loadEmployee(t, req.params.id);
+  if (!emp) throw NotFound('Employee');
+  const own = emp.id === req.auth.principal.employeeId;
+  if (!own && !recordInScope(req.auth.grants.get('work_reports:view')?.scopes ?? [], req.auth.principal, emp)) throw NotFound('Employee');
+  const tz = req.auth.ctx.tenant.timezone;
+  const [row] = await performance(t, { ids: [emp.id], from, to, tz, today: td });
+  const trend = await weeklyTrend(t, emp.id, { weeks: 8, today: td, tz });
+  const feedback = await app.WorkReport.findAll({ where: { employeeId: emp.id, reviewedAt: { [Op.ne]: null } }, include: [{ model: app.User, as: 'reviewer', attributes: ['id', 'fullName'] }], order: [['reviewedAt', 'DESC']], limit: 8, transaction: t });
+  return { from, to, ...(row ?? {}), trend, feedback: feedback.map((f) => ({ id: f.id, date: f.reportDate, status: f.status, rating: f.rating, feedback: f.feedback, reviewer: f.reviewer?.fullName ?? null, at: f.reviewedAt })) };
+}
+const perfRange = (req) => { const td = today(req); return [req.query.from ?? addDays(td, -29), req.query.to ?? td]; };
+
+performanceRouter.get('/employees/:id', validate({ ...idParam, query: range.pick({ from: true, to: true }) }), asyncHandler(async (req, res) => {
+  const [from, to] = perfRange(req);
+  return ok(res, await req.tx((t) => employeePerformance(req, t, from, to)));
+}));
+
+/** The same page as a PDF on the company letterhead, e.g. for a review meeting or the personnel file. */
+performanceRouter.get('/employees/:id/pdf', validate({ ...idParam, query: range.pick({ from: true, to: true }) }), asyncHandler(async (req, res) => {
+  const [from, to] = perfRange(req);
+  if (from > to) throw BadRequest('The start date is after the end date');
+  const { data, head, images, color } = await req.tx(async (t) => {
+    const d = await employeePerformance(req, t, from, to);
+    const h = (await app.TenantSetting.findOne({ where: { key: 'letters.letterhead' }, transaction: t }))?.value ?? {};
+    const b = (await app.TenantSetting.findOne({ where: { key: 'branding' }, transaction: t }))?.value ?? {};
+    await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'performance.export_pdf', entityType: 'employee', entityId: req.params.id, after: { from, to }, req });
+    return { data: d, head: h, images: await letterheadImages(t, h), color: b.primaryColor };
   });
-  return ok(res, out);
+  const file = `performance-${(data.employee?.employeeCode ?? 'employee').replace(/[^\w-]+/g, '-')}-${from}-to-${to}.pdf`;
+  res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${file}"`, 'Cache-Control': 'private, no-store' });
+  renderPerformancePdf(res, { company: { name: req.auth.ctx.tenant.name, ...head }, data, color, images, generatedBy: req.auth.user?.fullName ?? null });
 }));

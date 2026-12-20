@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { BadgeCheck, Download, FileSignature, FileText, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { Button, Card, CardBody, CardHeader, DataTable, Dialog, EmptyState, Field, Input, Select, Skeleton, Textarea, cn, useToast } from '@hrms/shared-ui';
 import { api, useAuth, useAction, PageHeader, StatusBadge, dt } from '../lib.jsx';
+import { LetterheadImages } from './Esign.jsx';
 
 const useTypes = () => useQuery({ queryKey: ['letter-types'], queryFn: () => api.get('/letters/types'), staleTime: Infinity });
 const fileName = (l) => `${l.typeLabel.toLowerCase().replace(/\s+/g, '-')}-${(l.reference ?? l.key).replace(/[^\w-]+/g, '-')}.pdf`;
@@ -190,8 +191,8 @@ function LetterheadDialog({ onClose }) {
   const fe = save.error?.fieldErrors ?? {};
   const f = (k, label, extra = {}) => <Field label={label} error={fe[k]} hint={extra.hint} className={extra.wide ? 'sm:col-span-2' : undefined}>{extra.area ? <Textarea rows={2} value={v[k]} onChange={(e) => setV({ ...v, [k]: e.target.value })} /> : <Input value={v[k]} onChange={(e) => setV({ ...v, [k]: e.target.value })} />}</Field>;
   return (
-    <Dialog open onClose={onClose} title="Letterhead" description="Printed at the top and bottom of every letter." size="lg"
-      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={save.isPending} disabled={!v} onClick={() => save.mutate(v)}>Save</Button></>}>
+    <Dialog open onClose={onClose} title="Letterhead" description="Printed on every letter, offer letter and performance report." size="lg"
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={save.isPending} disabled={!v} onClick={() => { const { logoFileId, signatureFileId, ...text } = v; save.mutate(text); }}>Save</Button></>}>
       {!v ? <Skeleton className="h-64" /> : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 [&>*]:min-w-0">
           {f('legalName', 'Registered company name', { wide: true, hint: 'As registered, e.g. Lishnu Tech Pvt. Ltd.' })}
@@ -199,6 +200,7 @@ function LetterheadDialog({ onClose }) {
           {f('phone', 'Phone')}{f('email', 'Email')}{f('website', 'Website')}{f('pan', 'PAN / VAT number')}
           {f('signatoryName', 'Default signatory')}{f('signatoryTitle', 'Signatory title')}
           {f('referencePrefix', 'Reference prefix', { hint: 'Letters are numbered like LTR/2083/0001' })}
+          <LetterheadImages head={data} />
         </div>
       )}
     </Dialog>

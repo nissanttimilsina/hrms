@@ -259,7 +259,7 @@ const decide = (approve) => asyncHandler(async (req, res) => {
     const requester = await userIdForEmployee(t, r.employeeId);
     if (!approve) {
       await r.update({ status: 'REJECTED', decidedAt: new Date() }, { transaction: t });
-      await notifyUsers(t, [requester], { type: 'leave.rejected', title: 'Leave request rejected', body: `${r.leaveType.name} from ${r.startDate}${req.body?.note ? `: ${req.body.note}` : ''}`, link: '/me/leave', email: true });
+      await notifyUsers(t, [requester], { type: 'leave.rejected', title: 'Leave request rejected', body: `${r.leaveType.name} from ${r.startDate}${req.body?.note ? `: ${req.body.note}` : ''}`, link: '/me/leave', email: true, sms: 'leave' });
     } else if (r.currentLevel < r.requiredLevels) {
       await r.update({ currentLevel: r.currentLevel + 1 }, { transaction: t });
       await notifyUsers(t, (await usersWithPermission(t, 'leave:approve')).filter((u) => u !== req.auth.userId), { type: 'leave.requested', title: 'Leave awaiting HR approval', body: `${emp.firstName} ${emp.lastName}: ${r.leaveType.name}, ${r.days} day(s)`, link: '/leave/approvals' });
@@ -268,7 +268,7 @@ const decide = (approve) => asyncHandler(async (req, res) => {
       if (r.leaveType.accrual !== 'NONE') {
         await app.LeaveTransaction.create({ tenantId: req.auth.tenantId, employeeId: r.employeeId, leaveTypeId: r.leaveTypeId, leaveYear: r.leaveYear, kind: 'USAGE', days: -Number(r.days), requestId: r.id, actorId: req.auth.userId }, { transaction: t });
       }
-      await notifyUsers(t, [requester], { type: 'leave.approved', title: 'Leave approved', body: `${r.leaveType.name}, ${r.days} day(s) from ${r.startDate}`, link: '/me/leave', email: true });
+      await notifyUsers(t, [requester], { type: 'leave.approved', title: 'Leave approved', body: `${r.leaveType.name}, ${r.days} day(s) from ${r.startDate}`, link: '/me/leave', email: true, sms: 'leave' });
     }
     await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: `leave.${approve ? 'approve' : 'reject'}`, entityType: 'leave_request', entityId: r.id, after: { level: r.currentLevel, status: r.status }, req });
     return r;

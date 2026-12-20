@@ -1,5 +1,7 @@
 import PDFDocument from 'pdfkit';
 import { toBS } from './hr/calendar.js';
+import { app } from '../database/index.js';
+import { storage } from './storage.service.js';
 
 /**
  * HR letters: wording and PDF layout. Everything printed comes from `content`, a snapshot frozen
@@ -94,19 +96,57 @@ export function compose(c) {
 }
 
 /** Render the letter PDF onto a writable stream (an HTTP response). */
-export function renderLetterPdf(out, c, { color = '#1D4ED8' } = {}) {
+
+// --------------------------------------------------------------------------- letterhead images and header
+export const LETTERHEAD_IMAGES = { logo: 'logoFileId', signature: 'signatureFileId' };
+
+/** The letterhead logo and signature images (PNG/JPEG buffers) for PDFs, loaded inside the tenant transaction. */
+export async function letterheadImages(t, ids = {}) {
+  const out = {};
+  for (const [k, col] of Object.entries(LETTERHEAD_IMAGES)) {
+    const id = ids[col];
+    if (!id) continue;
+    const f = await app.File.findOne({ where: { id, deletedAt: null }, transaction: t });
+    if (!f) continue;
+    try {
+      const chunks = [];
+      for await (const c of await storage.stream(f.storageKey)) chunks.push(c);
+      out[k] = Buffer.concat(chunks);
+    } catch { /* a missing image must not stop the letter */ }
+  }
+  return out;
+}
+
+/** Company name, contact lines and optional logo, then a rule in the brand colour. Returns the y below the rule. */
+export function drawLetterhead(doc, { company, color, logo, L, W }) {
+  const grey = '#64748b';
+  const textW = logo ? W - 140 : W;
+  if (logo) {
+    try { doc.image(logo, L + W - 120, 44, { fit: [120, 52], align: 'right', valign: 'center' }); } catch { /* unreadable image: name only */ }
+  }
+  doc.font('Helvetica-Bold').fontSize(18).fillColor(color).text(company.legalName || company.name, L, 50, { width: textW });
+  doc.font('Helvetica').fontSize(9).fillColor(grey);
+  [company.address, [company.phone, company.email, company.website].filter(Boolean).join('  ·  '), company.pan && `PAN ${company.pan}`].filter(Boolean)
+    .forEach((line) => doc.text(line, L, doc.y, { width: textW }));
+  const y0 = Math.max(doc.y + 8, logo ? 104 : 0);
+  doc.moveTo(L, y0).lineTo(L + W, y0).lineWidth(1.2).strokeColor(color).stroke();
+  return y0;
+}
+
+/** A signature image above the signatory's line, if the company uploaded one. */
+export function drawSignatureImage(doc, img, L, lineY) {
+  if (!img) return;
+  try { doc.image(img, L, lineY - 46, { fit: [170, 42], valign: 'bottom' }); } catch { /* ignore */ }
+}
+
+export function renderLetterPdf(out, c, { color = '#1D4ED8', images = {} } = {}) {
   const doc = new PDFDocument({ size: 'A4', bufferPages: true, margins: { top: 50, bottom: 60, left: 64, right: 64 }, info: { Title: `${LETTER_TYPES[c.type].label} · ${c.reference}`, Author: c.company.legalName || c.company.name } });
   doc.pipe(out);
   const W = doc.page.width - 128; const L = 64;
   const ink = '#0f1729'; const grey = '#64748b';
 
   // Letterhead
-  doc.font('Helvetica-Bold').fontSize(18).fillColor(color).text(c.company.legalName || c.company.name, L, 50, { width: W });
-  const contact = [c.company.address, [c.company.phone, c.company.email, c.company.website].filter(Boolean).join('  ·  '), c.company.pan && `PAN ${c.company.pan}`].filter(Boolean);
-  doc.font('Helvetica').fontSize(9).fillColor(grey);
-  contact.forEach((line) => doc.text(line, { width: W }));
-  const y0 = doc.y + 8;
-  doc.moveTo(L, y0).lineTo(L + W, y0).lineWidth(1.2).strokeColor(color).stroke();
+  const y0 = drawLetterhead(doc, { company: c.company, color, logo: images.logo, L, W });
 
   // Reference and date
   doc.fontSize(10).fillColor(ink).text(`Ref: ${c.reference}`, L, y0 + 14);
@@ -135,8 +175,9 @@ export function renderLetterPdf(out, c, { color = '#1D4ED8' } = {}) {
   if (doc.y > doc.page.height - 230) doc.addPage();
   doc.moveDown(0.6).font('Helvetica').fontSize(11).fillColor(ink).text('Yours sincerely,', L);
   const sy = doc.y + 48;
+  drawSignatureImage(doc, images.signature, L, sy);
   doc.moveTo(L, sy).lineTo(L + 180, sy).lineWidth(0.6).strokeColor('#94a3b8').stroke();
-  doc.font('Helvetica-Bold').text(c.signatory.name || 'Authorised signatory', L, sy + 6);
+  doc.font('Helvetica-Bold').fillColor(ink).fontSize(11).text(c.signatory.name || 'Authorised signatory', L, sy + 6);
   doc.font('Helvetica').fillColor(grey).fontSize(10);
   if (c.signatory.title) doc.text(c.signatory.title, L);
   doc.text(`For ${c.company.legalName || c.company.name}`, L);

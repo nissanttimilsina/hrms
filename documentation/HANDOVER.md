@@ -438,7 +438,7 @@ Asked for by the owner: "something professional, long term, more than other syst
 
 ## 12b. Roadmap modules, stage 2 (branch `stage-2-roadmap`, pull request #2)
 
-The owner asked to "complete all the roadmap things" from the website, in this order, delivered as one merge and one deploy: assets → onboarding/offboarding → recruitment → helpdesk → training → performance appraisals → engagement → workforce planning → custom workflows. **The AI HR assistant stays on the roadmap** (his decision); nothing was built for it.
+The owner asked to "complete all the roadmap things" from the website, in this order, delivered as one merge and one deploy: assets → onboarding/offboarding → recruitment → helpdesk → training → performance appraisals → engagement → workforce planning → custom workflows. The AI HR assistant was later built separately (see §12f).
 
 **Shared pieces:**
 - Migration `014_talent_and_operations.sql`: all new tables with forced RLS (DO-block pattern), composite `(tenant_id, id)` foreign keys, grants. It also extends the `files.owner_type` check (`CANDIDATE_CV`, `HELPDESK_ATTACHMENT`, `TRAINING_CERTIFICATE`), adds engagement and workforce planning to existing BUSINESS plan entitlements, and grants existing permissions (assets, training) to existing companies' system roles — the seed alone only backfills *new* permissions.
@@ -464,6 +464,41 @@ The owner asked to "complete all the roadmap things" from the website, in this o
 **Website:** the nine modules are `available` in `features.js` with rewritten copy; `ai-hr-assistant` stays coming soon. The marketing mega-menu now lists more live items; it built cleanly but was not checked visually.
 
 **Website polish (pull request #3):** shorter hero with a lighter scene; a "one system" section linking the whole suite; scroll reveals (`Reveal`, `useInView` in `marketing/src/components/core.jsx`; only elements below the fold are hidden, so prerendered pages and no-JS visitors see everything) and count-up prices (`CountUp`) on the plan cards; the plan name on the dark Professional card was invisible and is fixed. Migration 015 updates the Professional and Business highlights to list the shipped modules, only where a Super Admin has not edited them. The `UI check` also opens the marketing site (`infrastructure/ci/marketing-screens.mjs`, served by `vite preview` on port 4176; use trailing-slash URLs there, because the preview server otherwise returns the homepage HTML for every path and React reports false hydration errors).
+
+## 12c. Task attachments, repeating tasks and calendar (migration 022)
+
+- **Attachments:** `POST /tasks/:id/attachments` (multipart `file`), `GET /tasks/:id/attachments/:fileId` (download), `DELETE /tasks/:id/attachments/:fileId`. Stored as `files` rows with owner type `TASK_ATTACHMENT`; up to 20 per task, checked by content in `services/uploads.js#checkAttachment` (PDF, images, Office, plain text/CSV). Anyone who can see the task may attach; only the uploader or a manager may remove. Each change logs `ATTACHMENT` activity. `GET /tasks/:id` returns `attachments`.
+- **Repeating tasks:** table `task_recurrences` (DAILY with optional weekdays, WEEKLY on weekdays, MONTHLY on a day of the Nepali (BS) or English (AD) month; day 32 = last day). Routes: `GET /tasks/recurring`, `POST /tasks/recurring/preview`, `GET /tasks/recurring/occurrences?from&to` (planned dates, max 62 days), `POST /tasks/recurring`, `PATCH /tasks/recurring/:rid` (edit, pause/resume via `active`), `DELETE /tasks/recurring/:rid`. Rules follow `tasks:create` scope; the assignee cannot change a manager's schedule. The worker job `recurring-tasks` runs hourly at :05 (Asia/Kathmandu), creates one normal task per date (unique on rule + start date, so a rerun never duplicates), copies the steps and notifies the assignee. A missed run catches up only the latest date. Logic: `services/task-recurrence.js`. Tests: `tests/task-recurring-attachments.test.js`.
+- **Frontend:** `company-app/src/pages/TaskPlanning.jsx`. Tasks page has List, Board and Calendar (BS month grid with AD day numbers; agenda list on phones; planned repeats shown dashed). `/tasks/recurring` lists schedules. Task detail has a Files card. `GET /tasks` accepts `dueFrom`/`dueTo`.
+
+## 12d. Reminders and SMS
+
+- **Daily reminders** (`services/hr/reminders.js`, worker job `hr-reminders` at 10:00 Kathmandu), in-app + email:
+  - Surveys: people who have not answered, 2 days before `closesOn` and on the last day (3 days after opening when there is no closing date).
+  - Performance reviews (active cycles): self review, manager review (grouped per reviewer; no reviewer = HR) and requested peer feedback, 3 days before, the day before, on the due date, then every 3 days late for 2 weeks.
+  - Approvals: one summary a day per approver for leave, expense claims and workflow requests that waited more than 24 h.
+  - The same type and title is never sent to a person twice within 20 h. Companies switch each kind off in Settings (tenant setting `reminders`, all on by default).
+- **SMS** (`services/sms.service.js`): the company's own Sparrow SMS (`https://api.sparrowsms.com/v2/sms/`, `token`/`from`/`to`/`text`) or Aakash SMS (`https://sms.aakashsms.com/sms/v3/send`, `auth_token`/`to`/`text`) account. Settings → SMS: provider, sender ID (Sparrow), API token (write-only, AES-GCM in tenant setting `sms.config`, only the last 4 characters shown), which messages go by SMS (reminders, leave decisions) and a test message. Routes `GET/PUT /api/v1/sms`, `POST /api/v1/sms/test` (`settings:configure`). `notifyUsers(..., { sms: 'reminders' | 'leave' })` queues an `sms` job with user ids and text only; the worker reads phones (employee `phone`, Nepali mobiles only) and the token, and logs counts, never numbers or text. Not tested against the live gateways from the sandbox (no network); responses follow each provider's public docs.
+- Tests: `tests/reminders-sms.test.js` (9).
+
+## 12e. Letterhead images, offer e-signature, performance PDF
+
+- **Letterhead logo and signature:** `POST/GET/DELETE /letters/settings/images/:kind` (`logo` | `signature`; PNG/JPEG checked by bytes, ≤ 1 MB; files with owner type `OTHER`). Ids live in the `letters.letterhead` setting (`logoFileId`, `signatureFileId`); saving the text keeps them. `services/letters.js` has `drawLetterhead`, `drawSignatureImage` and `letterheadImages(t, ids)`, used by HR letters, offer letters and the performance PDF. HR letters snapshot the ids at issue, so old letters keep printing as issued.
+- **Offer e-signature:** `POST /recruitment/candidates/:id/offer/esign` emails the candidate a private link `https://<slug>.<root>/offer/<token>` (32 random bytes; only its SHA-256 is stored in `offer.esign.tokenHash`, never returned; sending again replaces it). Public routes on the company address (`/api/v1/offer-sign/:token`, `/pdf`, `/accept`, `/decline`, rate-limited). Accepting needs the exact full name and the agreement tick; an optional drawn signature (PNG data URL ≤ 120 KB) is kept in the offer. Stored: name, time, IP, user agent, method, SHA-256 fingerprint of the offer terms. The offer PDF prints the signature and a "Signed electronically" record. HR is notified. Frontend: `pages/Esign.jsx` (`OfferSign` public page at `/offer/:token`, `OfferEsign` on the candidate page). This is an electronic acceptance record, not a CA-issued digital signature under the Electronic Transactions Act 2063.
+- **Performance PDF:** `GET /performance/employees/:id/pdf?from&to` (same access as the page; own record always), `services/performance-pdf.js`, audited as `performance.export_pdf`. Button "PDF" on the performance page.
+- Tests: `tests/letterhead-esign-pdf.test.js` (7).
+
+## 12f. AI HR assistant
+
+- Built: `modules/assistant/assistant.routes.js` (`GET /assistant/status`, `POST /assistant/chat`, feature `ai_assistant`, 40 questions per person per hour) and `services/ai/assistant.js`. The model only calls read-only tools, and every tool is a request to this same API with the asking user's own session, so it sees exactly what that person can see. Provider: any OpenAI-compatible API (default Groq free tier; `AI_API_KEY`, optional `AI_BASE_URL`, `AI_MODEL`); falls back to an available model if the configured one is retired. Audit logs record which data it looked at, never the question. Page: `company-app/src/pages/Assistant.jsx`.
+- Tools: profile, leave balance/types/requests/calendar, holidays, attendance (own, daily, summary, rules), own payslips, own tasks, directory, dashboard, announcements, team performance, own expense claims and the expense approval queue, own letter requests, own assets, goals, own reviews and reviews to write, training, surveys, own helpdesk tickets, own requests and requests to approve, own onboarding. Tools tagged with a feature are offered only when the company has that module.
+- Tests: `tests/assistant.test.js` (7, with a fake provider).
+
+## 12g. UI polish: Tasks board, Employees, Work reports (branch `feat/ui-polish-tasks-employees-reports`)
+- **Tasks board** (`Work.jsx` `Board`): coloured column tops, a "N late" count per column, cards keep the avatar inside on long dates (short due label: "In 3 days", "Due today", "2d late"), and on phones the columns scroll sideways with snap instead of squeezing. Stat chips turn red or amber only when the number is above zero (`cn()` is clsx, so conflicting text colours are now chosen, not stacked).
+- **Employees** (`People.jsx`): avatar with name, designation and email; mono employee ID; department with branch under it; phones get a card list with pagination instead of a wide table. `PersonAvatar` is exported for reuse.
+- **Work reports**: the AI review card shows a clear On / Off / Not set up badge and no dead button when the server has no AI key (it can still be turned off if it was on). Date range inputs have labels and no longer cut off the BS date.
+- **Shared** (`app-kit.jsx`): `StatusBadge` shows sentence case ("In progress", not "IN_PROGRESS"); `Filters` sit in a two-column grid on phones.
 
 ## 13. Integrations
 
@@ -601,7 +636,7 @@ These notes describe the cloud workspace earlier sessions used. A new session ma
 - SMS notifications.
 - General data-retention settings for employee data.
 - Custom domains for companies.
-- AI HR assistant (kept on the roadmap by the owner's decision). Everything else that was on the website roadmap shipped in stage 2 (§12b).
+- Everything on the website roadmap has shipped, including the AI HR assistant (§12f).
 - Job-board posting (the careers page is the company's own), e-signature of offer letters, a course content/LMS player in Training, survey reminders by email.
 
 **Needs real-world confirmation:**
@@ -630,19 +665,15 @@ These notes describe the cloud workspace earlier sessions used. A new session ma
 **Dated documentation:** `documentation/database/schema.md` and `architecture/overview.md` predate migrations 007–012.
 
 **Possible improvements raised but not done:**
-- File attachments on tasks.
-- Recurring tasks.
-- Sub-tasks or checklists.
-- Gantt or calendar view.
+- Gantt view (a month calendar exists, see §12c).
 - Team leaders seeing missing reports per day in a calendar.
-- Exporting a single employee's performance as a PDF.
 
 ## 19. Suggested next steps
 
 1. Confirm production is on `2e2bee8` and that sign-in, the dashboard, tasks and daily reports work live. Check the worker logs at 09:30 and 18:00 for the reminder jobs.
 2. Help the owner set up reporting managers and roles in the `lishnu` workspace.
-3. If he asks for more on work management, the natural additions are task attachments, recurring tasks and checklists.
-4. MFA shipped (pull request after #9). Encourage the owner to turn it on for Super Admin staff and set the company policy.
+3. Task attachments, repeating tasks and the calendar view are built (§12c).
+4. MFA shipped (pull request #10). Encourage the owner to turn it on for Super Admin staff and set the company policy.
 5. Gather the owner's feedback on the stage 2 modules (§12b) once deployed; likely next asks: email reminders for surveys and reviews, offer e-signature, a logo upload for the letterhead.
 6. Refresh `documentation/database/schema.md` from migrations 001–014.
 

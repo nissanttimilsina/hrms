@@ -305,7 +305,7 @@ export function defineModels(sequelize) {
   const Task = sequelize.define('Task', {
     id, tenantId, number: I, seq: I, projectId: U, title: S, description: T, assigneeId: U, createdBy: U, priority: S, status: S,
     progress: I, requiresReview: B, startOn: DataTypes.DATEONLY, dueOn: DataTypes.DATEONLY, estimateHours: DataTypes.DECIMAL(6, 2),
-    loggedHours: DataTypes.DECIMAL(8, 2), trackedMinutes: I, reviewRequestedAt: D, aiReviewedAt: D, tags: DataTypes.ARRAY(DataTypes.TEXT), blockedReason: T, completedAt: D, deletedAt: D,
+    loggedHours: DataTypes.DECIMAL(8, 2), trackedMinutes: I, reviewRequestedAt: D, aiReviewedAt: D, tags: DataTypes.ARRAY(DataTypes.TEXT), blockedReason: T, completedAt: D, deletedAt: D, recurrenceId: U,
   }, opts('tasks'));
   const TaskActivity = sequelize.define('TaskActivity', {
     id, tenantId, taskId: U, authorId: U, kind: S, body: T, fromValue: J, toValue: J,
@@ -316,6 +316,12 @@ export function defineModels(sequelize) {
   });
   const TaskDependency = sequelize.define('TaskDependency', { id, tenantId, taskId: U, dependsOnId: U, createdBy: U }, createdOnly('task_dependencies'));
   const TaskChecklistItem = sequelize.define('TaskChecklistItem', { id, tenantId, taskId: U, title: S, done: B, doneAt: D, doneBy: U, sort: I }, opts('task_checklist_items'));
+  const TaskRecurrence = sequelize.define('TaskRecurrence', {
+    id, tenantId, title: S, description: T, assigneeId: U, projectId: U, priority: S, estimateHours: DataTypes.DECIMAL(6, 2), requiresReview: B,
+    tags: DataTypes.ARRAY(DataTypes.TEXT), checklist: DataTypes.ARRAY(DataTypes.TEXT), frequency: S, everyN: I, weekdays: DataTypes.ARRAY(DataTypes.TEXT),
+    monthDay: I, monthCalendar: S, dueAfterDays: I, startsOn: DataTypes.DATEONLY, endsOn: DataTypes.DATEONLY, nextRunOn: DataTypes.DATEONLY, lastRunOn: DataTypes.DATEONLY,
+    runs: I, active: B, createdBy: U, deletedAt: D,
+  }, opts('task_recurrences'));
   const TaskTimeEntry = sequelize.define('TaskTimeEntry', { id, tenantId, taskId: U, employeeId: U, startedAt: D, endedAt: D, minutes: I }, opts('task_time_entries'));
   const BIG = DataTypes.BIGINT;
   const GithubInstallation = sequelize.define('GithubInstallation', {
@@ -345,6 +351,9 @@ export function defineModels(sequelize) {
   Task.belongsTo(Employee, { foreignKey: 'assigneeId', as: 'assignee' });
   Task.belongsTo(Project, { foreignKey: 'projectId', as: 'project' });
   Task.belongsTo(User, { foreignKey: 'createdBy', as: 'creator' });
+  File.belongsTo(User, { foreignKey: 'uploadedBy', as: 'uploader', constraints: false });
+  TaskRecurrence.belongsTo(Employee, { foreignKey: 'assigneeId', as: 'assignee' });
+  TaskRecurrence.belongsTo(Project, { foreignKey: 'projectId', as: 'project' });
   Task.hasMany(TaskActivity, { foreignKey: 'taskId', as: 'activity' });
   TaskActivity.belongsTo(User, { foreignKey: 'authorId', as: 'author' });
   Project.belongsTo(Employee, { foreignKey: 'leadEmployeeId', as: 'lead' });
@@ -498,7 +507,7 @@ export function defineModels(sequelize) {
 
   return {
     GithubInstallation, GithubRepo, GithubItem, GithubEvent, GithubIdentity,
-    Project, Task, TaskActivity, TaskDependency, TaskChecklistItem, TaskTimeEntry, WorkReport, WorkReportItem, ExpenseClaim, LetterRequest,
+    Project, Task, TaskActivity, TaskDependency, TaskChecklistItem, TaskTimeEntry, TaskRecurrence, WorkReport, WorkReportItem, ExpenseClaim, LetterRequest,
     Asset, AssetEvent, ChecklistTemplate, Journey, JourneyTask, JobOpening, Candidate, CandidateEvent, Interview, InterviewFeedback,
     HrTicket, HrTicketMessage, TrainingCourse, TrainingSession, TrainingEnrollment, AppraisalCycle, Goal, Appraisal, AppraisalFeedback,
     Survey, SurveyParticipant, SurveyResponse, Kudos, HeadcountPlan, HeadcountPlanLine, WorkflowDefinition, WorkflowRequest, WorkflowRequestStep,

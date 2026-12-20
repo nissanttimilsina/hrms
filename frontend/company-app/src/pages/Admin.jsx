@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Button, Card, CardBody, CardHeader, DataTable, Skeleton, Badge, EmptyState, UsageMeter, Select, Checkbox, Textarea, Field, Input, useToast, ConfirmDialog } from '@hrms/shared-ui';
 import { api, useAuth, useList, useAction, FormDialog, PageHeader, StatusBadge, KV, npr, dt, fullName } from '../lib.jsx';
 import { MyGithub } from './Github.jsx';
+import { NotificationSettings } from './NotificationSettings.jsx';
 
 // =========================================================================== users & roles
 const SCOPES = ['OWN', 'DIRECT_REPORTS', 'DEPARTMENT', 'BRANCH', 'COMPANY'];
@@ -320,6 +321,7 @@ export function Settings() {
   return (
     <>
       <PageHeader title="Settings" />
+      <NotificationSettings settings={data.settings} edit={edit} onSaved={() => refetch()} />
       <div className="grid gap-4 lg:grid-cols-2">
         <Card><CardHeader title="Company" /><CardBody><KV items={[['Name', data.company.name], ['Industry', data.company.industry], ['Timezone', data.company.timezone], ['Currency', data.company.currency], ['Calendar', data.company.calendar === 'BS' ? 'Bikram Sambat' : 'Gregorian']]} /></CardBody></Card>
         <Card><CardHeader title="Employee ID format" description={`Next ID: ${f.prefix}${String(f.next).padStart(f.padding, '0')}`} /><CardBody className="grid grid-cols-3 gap-3">

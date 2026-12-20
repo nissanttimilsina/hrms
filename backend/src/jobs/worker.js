@@ -3,9 +3,11 @@
  *  - subscriptions: repeatable lifecycle sweep (expiry -> grace -> read-only)
  *  - documents: daily expiry reminders (08:05 Kathmandu)
  *  - subscription notices: trial/period ending, employee limit 80%/100% (08:30)
+ *  - recurring-tasks: hourly, creates tasks from repeating schedules
  *  - attendance: daily late / missing punch / absence follow-up (09:15); check-out reminders (every 5 min)
  *  - devices: offline alerts (every 5 min), raw punch/log retention (daily)
- *  - notifications: email delivery with retries; delivery is logged
+ *  - hr reminders: surveys closing, review deadlines, approvals waiting (10:00)
+ *  - notifications: email and SMS delivery with retries; delivery is logged (never the phone or text)
  */
 import { Worker } from 'bullmq';
 import { env } from '../config/env.js';
@@ -14,6 +16,8 @@ import { QUEUES, getQueue, enqueueEmail, closeQueues } from './queues.js';
 import { sweepSubscriptions } from '../services/subscription.service.js';
 import { sys, closeDatabase } from '../database/index.js';
 import { sendEmail } from '../services/email.service.js';
+import { deliverSms } from '../services/sms.service.js';
+import { hrReminders } from '../services/hr/reminders.js';
 import { verifyProviderPayment, createRenewalInvoices } from '../services/billing.service.js';
 import { Op } from 'sequelize';
 import { documentExpiryAlerts } from '../services/hr/document-alerts.js';
@@ -25,6 +29,7 @@ import { autoReviews } from '../services/ai/auto-review.js';
 import { aiReportReviews, reviewSubmittedReport } from '../services/ai/report-review.js';
 import { syncInstallation } from '../services/github/sync.js';
 import { workReminders, reportReminders } from '../services/work.service.js';
+import { runRecurrences } from '../services/task-recurrence.js';
 import { subscriptionNotices } from '../services/subscription-notices.js';
 
 if (!env.REDIS_URL) {
@@ -65,7 +70,9 @@ const subscriptionWorker = new Worker(QUEUES.SUBSCRIPTIONS, async (job) => {
   if (job.name === 'ai-report-review') return reviewSubmittedReport(job.data);
   if (job.name === 'github-sync') return syncInstallation(job.data.tenantId, job.data.installationId);
   if (job.name === 'work-reminders') return workReminders();
+  if (job.name === 'recurring-tasks') return runRecurrences();
   if (job.name === 'report-reminders') return reportReminders();
+  if (job.name === 'hr-reminders') return hrReminders();
   if (job.name === 'subscription-notices') return subscriptionNotices();
   if (job.name === 'device-retention') return deviceRetention();
   if (job.name !== 'lifecycle-sweep') return;
@@ -79,6 +86,7 @@ const subscriptionWorker = new Worker(QUEUES.SUBSCRIPTIONS, async (job) => {
 
 const notificationWorker = new Worker(QUEUES.NOTIFICATIONS, async (job) => {
   if (job.name === 'email') return sendEmail(job.data);
+  if (job.name === 'sms') return deliverSms(job.data);
   return null;
 }, { connection, concurrency: 10 });
 
@@ -95,7 +103,10 @@ await subsQ.upsertJobScheduler('document-expiry', { pattern: '5 8 * * *', tz: 'A
 await subsQ.upsertJobScheduler('subscription-notices', { pattern: '30 8 * * *', tz: 'Asia/Kathmandu' }, { name: 'subscription-notices' });
 await subsQ.upsertJobScheduler('attendance-alerts', { pattern: '15 9 * * *', tz: 'Asia/Kathmandu' }, { name: 'attendance-alerts' });
 // Tasks due today / overdue (morning) and missing daily reports (evening), local time.
+// Repeating tasks: hourly, so each company gets today's tasks soon after midnight in its own time zone (safe to repeat).
+await subsQ.upsertJobScheduler('recurring-tasks', { pattern: '5 * * * *', tz: 'Asia/Kathmandu' }, { name: 'recurring-tasks' });
 await subsQ.upsertJobScheduler('work-reminders', { pattern: '30 9 * * *', tz: 'Asia/Kathmandu' }, { name: 'work-reminders' });
+await subsQ.upsertJobScheduler('hr-reminders', { pattern: '0 10 * * *', tz: 'Asia/Kathmandu' }, { name: 'hr-reminders' });
 await subsQ.upsertJobScheduler('report-reminders', { pattern: '0 18 * * *', tz: 'Asia/Kathmandu' }, { name: 'report-reminders' });
 await subsQ.upsertJobScheduler('device-offline', { every: 5 * 60_000 }, { name: 'device-offline' });
 await subsQ.upsertJobScheduler('clock-out-reminders', { every: 5 * 60_000 }, { name: 'clock-out-reminders' });
