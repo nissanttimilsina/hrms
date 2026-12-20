@@ -10,7 +10,7 @@ import { validate } from '../../middleware/common.js';
 import { env } from '../../config/env.js';
 import { audit, tenantActor } from '../../services/audit.service.js';
 import { localDate, formatBsAdTime } from '../../services/hr/calendar.js';
-import { longDate } from '../../services/letters.js';
+import { longDate, drawLetterhead, drawSignatureImage, letterheadImages } from '../../services/letters.js';
 import { notifyUsers, usersWithPermission, userIdForEmployee } from '../../services/hr/notify.js';
 import { enqueueEmail } from '../../jobs/queues.js';
 import { storage } from '../../services/storage.service.js';
@@ -30,6 +30,7 @@ import { BadRequest, Conflict, Forbidden, NotFound } from '../../utils/errors.js
  */
 export const recruitmentRouter = Router();
 export const careersRouter = Router();
+export const offerSignRouter = Router();
 
 const idParam = { params: z.object({ id: z.string().uuid() }) };
 const JOB_STATUSES = ['DRAFT', 'OPEN', 'ON_HOLD', 'CLOSED', 'FILLED'];
@@ -51,12 +52,14 @@ function jobView(j, extra = {}) {
     openedAt: j.openedAt, closedAt: j.closedAt, createdAt: j.createdAt, ...extra,
   };
 }
+/** The offer without the e-signature link secret. */
+const publicOffer = (o) => (o ? { ...o, esign: o.esign ? { ...o.esign, tokenHash: undefined } : undefined } : o);
 function candView(c, extra = {}) {
   return {
     id: c.id, key: `CAN-${c.number}`, jobId: c.jobId, job: c.job ? { id: c.job.id, title: c.job.title, key: `JOB-${c.job.number}` } : undefined,
     name: `${c.firstName} ${c.lastName}`, firstName: c.firstName, lastName: c.lastName, email: c.email, phone: c.phone, currentTitle: c.currentTitle,
     experienceYears: num(c.experienceYears), expectedSalary: num(c.expectedSalary), noticeDays: c.noticeDays, source: c.source, coverNote: c.coverNote,
-    hasCv: !!c.cvFileId, stage: c.stage, rating: c.rating, offer: c.offer, rejectReason: c.rejectReason, employeeId: c.employeeId,
+    hasCv: !!c.cvFileId, stage: c.stage, rating: c.rating, offer: publicOffer(c.offer), rejectReason: c.rejectReason, employeeId: c.employeeId,
     stageChangedAt: c.stageChangedAt, createdAt: c.createdAt, ...extra,
   };
 }
@@ -479,30 +482,145 @@ recruitmentRouter.post('/candidates/:id/offer/response', requirePermission('recr
 }));
 
 recruitmentRouter.get('/candidates/:id/offer.pdf', requirePermission('recruitment:approve'), validate(idParam), asyncHandler(async (req, res) => {
-  const { c, head } = await req.tx(async (t) => ({ c: await loadCandidate(t, req.params.id), head: await getSetting(t, 'letters.letterhead', {}) }));
+  const { c, head, images } = await req.tx(async (t) => {
+    const cand = await loadCandidate(t, req.params.id);
+    const h = await getSetting(t, 'letters.letterhead', {});
+    return { c: cand, head: h, images: await letterheadImages(t, h) };
+  });
   if (!c.offer) throw NotFound('Offer');
   res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="offer-letter-CAN-${c.number}.pdf"`, 'Cache-Control': 'private, no-store' });
-  renderOfferPdf(res, { company: { name: req.auth.ctx.tenant.name, ...head }, candidate: c, job: c.job, offer: c.offer, color: req.auth.ctx.tenant.branding?.primaryColor });
+  renderOfferPdf(res, { company: { name: req.auth.ctx.tenant.name, ...head }, candidate: c, job: c.job, offer: c.offer, color: req.auth.ctx.tenant.branding?.primaryColor, images });
 }));
 
-function renderOfferPdf(out, { company, candidate: c, job, offer: o, color }) {
+// --------------------------------------------------------------------------- e-signature of offers
+/**
+ * HR emails the candidate a private link. The candidate reviews the offer, types their full name
+ * (and may draw a signature) and accepts, or declines. We keep who signed, when, from which IP and
+ * browser, and a SHA-256 fingerprint of the offer terms, and print them on the offer PDF.
+ * This is an electronic acceptance record, not a certificate-based digital signature.
+ */
+const hashToken = (tok) => crypto.createHash('sha256').update(tok).digest('hex');
+const offerTerms = (c, o) => JSON.stringify({ reference: o.reference, candidate: `${c.firstName} ${c.lastName}`, designation: o.designation, salary: o.salary, joiningDate: o.joiningDate,
+  employmentType: o.employmentType, probationMonths: o.probationMonths ?? 0, expiresOn: o.expiresOn, terms: o.terms ?? null, issuedOn: o.issuedOn });
+export const offerFingerprint = (c, o) => crypto.createHash('sha256').update(offerTerms(c, o)).digest('hex');
+
+recruitmentRouter.post('/candidates/:id/offer/esign', requirePermission('recruitment:approve'), validate(idParam), asyncHandler(async (req, res) => {
+  const c = await req.tx(async (t) => {
+    const row = await loadCandidate(t, req.params.id, { lock: true });
+    if (row.stage !== 'OFFER' || !row.offer) throw Conflict('Make an offer first.', 'NO_OFFER');
+    if (row.offer.status !== 'SENT') throw Conflict('This offer already has an answer.', 'ANSWERED');
+    const today = localDate(new Date(), req.auth.ctx.tenant.timezone);
+    if (row.offer.expiresOn < today) throw Conflict('This offer has expired. Make a new offer with a later date.', 'EXPIRED');
+    const token = crypto.randomBytes(32).toString('base64url');
+    const offer = { ...row.offer, esign: { requestedAt: new Date().toISOString(), requestedBy: req.auth.userId, tokenHash: hashToken(token), sentTo: row.email } };
+    await row.update({ offer }, { transaction: t });
+    await event(req, t, row.id, 'OFFER', { esign: 'SENT' });
+    await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'recruitment.offer_esign_sent', entityType: 'candidate', entityId: row.id, req });
+    const url = `https://${req.auth.ctx.tenant.slug}.${env.ROOT_DOMAIN}/offer/${token}`;
+    t.afterCommit(() => enqueueEmail({ tenantId: req.auth.tenantId, to: row.email, template: 'notification.generic', data: {
+      title: `Your offer from ${req.auth.ctx.tenant.name}`,
+      body: `Dear ${row.firstName}, ${req.auth.ctx.tenant.name} has offered you the position of ${offer.designation}. Open the link to read the offer letter and accept or decline it by ${longDate(offer.expiresOn)}. The link is personal: do not forward it.`,
+      url, cta: 'Review and sign',
+    } }));
+    return row;
+  });
+  return ok(res, candView(c));
+}));
+
+const signLimiter = rateLimit({ windowMs: 15 * 60_000, limit: env.isTest ? 1000 : 60, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: { code: 'RATE_LIMITED', message: 'Too many attempts. Try again later.' } } });
+const tokenParam = { params: z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{40,60}$/) }) };
+
+/** The candidate and company behind a signing link, inside the company's tenant context. */
+async function signingContext(req, t, { lock = false } = {}) {
+  const c = await app.Candidate.findOne({ where: { offer: { esign: { tokenHash: hashToken(req.params.token) } } }, transaction: t, ...(lock && { lock: t.LOCK.UPDATE }) });
+  if (!c || !c.offer) throw NotFound('Offer');
+  c.job = await app.JobOpening.findByPk(c.jobId, { transaction: t });
+  return c;
+}
+async function signTenant(req) {
+  if (!req.hostTenantId) throw NotFound('Offer');
+  const ctx = await getTenantContext(req.hostTenantId);
+  if (!ctx || evaluateAccess(ctx).state === 'BLOCKED') throw NotFound('Offer');
+  return ctx;
+}
+const signView = (ctx, c, today) => {
+  const o = c.offer;
+  return {
+    company: ctx.tenant.name, candidate: { firstName: c.firstName, name: `${c.firstName} ${c.lastName}` },
+    offer: { reference: o.reference, designation: o.designation, salary: o.salary, joiningDate: o.joiningDate, employmentType: o.employmentType, probationMonths: o.probationMonths ?? 0,
+      expiresOn: o.expiresOn, terms: o.terms ?? null, location: c.job?.location ?? null, issuedOn: o.issuedOn },
+    status: o.status, expired: o.status === 'SENT' && o.expiresOn < today, withdrawn: c.stage !== 'OFFER' && o.status === 'SENT',
+    signedAt: o.esign?.signedAt ?? null, signedName: o.esign?.signedName ?? null,
+  };
+};
+
+offerSignRouter.get('/:token', signLimiter, validate(tokenParam), asyncHandler(async (req, res) => {
+  const ctx = await signTenant(req);
+  const today = localDate(new Date(), ctx.tenant.timezone);
+  const out = await withTenant(ctx.tenant.id, async (t) => signView(ctx, await signingContext(req, t), today));
+  res.set('Cache-Control', 'private, no-store');
+  return ok(res, out);
+}));
+
+offerSignRouter.get('/:token/pdf', signLimiter, validate(tokenParam), asyncHandler(async (req, res) => {
+  const ctx = await signTenant(req);
+  const { c, head, images } = await withTenant(ctx.tenant.id, async (t) => {
+    const cand = await signingContext(req, t);
+    const h = await getSetting(t, 'letters.letterhead', {});
+    return { c: cand, head: h, images: await letterheadImages(t, h) };
+  });
+  res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="offer-letter-${c.offer.reference.replace(/[^\w-]+/g, '-')}.pdf"`, 'Cache-Control': 'private, no-store' });
+  renderOfferPdf(res, { company: { name: ctx.tenant.name, ...head }, candidate: c, job: c.job, offer: c.offer, color: ctx.tenant.branding?.primaryColor, images });
+}));
+
+const norm = (s) => String(s ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+const SIG_RE = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
+offerSignRouter.post('/:token/accept', signLimiter, validate({ ...tokenParam, body: z.object({
+  fullName: z.string().trim().min(2).max(160), agree: z.literal(true),
+  signature: z.string().max(120_000).regex(SIG_RE, 'Draw the signature again').nullish(),
+}).strict() }), asyncHandler(async (req, res) => answerOffer(req, res, true)));
+offerSignRouter.post('/:token/decline', signLimiter, validate({ ...tokenParam, body: z.object({ reason: optText(z, 500) }).strict() }), asyncHandler(async (req, res) => answerOffer(req, res, false)));
+
+async function answerOffer(req, res, accepted) {
+  const ctx = await signTenant(req);
+  const today = localDate(new Date(), ctx.tenant.timezone);
+  const out = await withTenant(ctx.tenant.id, async (t) => {
+    const c = await signingContext(req, t, { lock: true });
+    const v = signView(ctx, c, today);
+    if (v.status !== 'SENT') throw Conflict(`You already ${v.status === 'ACCEPTED' ? 'accepted' : 'declined'} this offer.`, 'ANSWERED');
+    if (v.withdrawn) throw Conflict('This offer is no longer open. Please contact the company.', 'CLOSED');
+    if (v.expired) throw Conflict('This offer has expired. Please contact the company.', 'EXPIRED');
+    const name = `${c.firstName} ${c.lastName}`;
+    if (accepted && norm(req.body.fullName) !== norm(name)) throw BadRequest(`Type your full name exactly as: ${name}`, [{ path: 'fullName', message: 'Does not match the name on the offer' }]);
+    const now = new Date().toISOString();
+    const esign = { ...c.offer.esign, ip: req.ip ?? null, userAgent: String(req.get('user-agent') ?? '').slice(0, 300) };
+    const offer = accepted
+      ? { ...c.offer, status: 'ACCEPTED', respondedAt: now, esign: { ...esign, signedAt: now, signedName: req.body.fullName, method: req.body.signature ? 'DRAWN' : 'TYPED', signature: req.body.signature ?? null, fingerprint: offerFingerprint(c, c.offer) } }
+      : { ...c.offer, status: 'DECLINED', respondedAt: now, responseNote: req.body.reason ?? null, esign: { ...esign, declinedAt: now } };
+    await c.update({ offer, ...(!accepted && { stage: 'WITHDRAWN', stageChangedAt: new Date(), rejectReason: req.body.reason ?? 'Declined the offer' }) }, { transaction: t });
+    await app.CandidateEvent.create({ tenantId: ctx.tenant.id, candidateId: c.id, type: 'OFFER', data: { status: offer.status, esign: true, ...(req.body.reason && { note: req.body.reason }) }, authorId: null }, { transaction: t });
+    await audit({ transaction: t, tenantId: ctx.tenant.id, actor: { type: 'SYSTEM' }, action: accepted ? 'recruitment.offer_signed' : 'recruitment.offer_declined', entityType: 'candidate', entityId: c.id, after: { status: offer.status, fingerprint: offer.esign.fingerprint ?? null }, req });
+    const to = [...new Set([...(await usersWithPermission(t, 'recruitment:approve')), c.offer.esign?.requestedBy].filter(Boolean))];
+    await notifyUsers(t, to, { type: 'recruitment.offer', title: accepted ? `${name} signed the offer` : `${name} declined the offer`, body: accepted ? `${offer.designation}, joining ${offer.joiningDate}` : req.body.reason ?? undefined, link: `/recruitment/candidates/${c.id}`, email: true });
+    return signView(ctx, c, today);
+  });
+  return ok(res, out);
+}
+
+function renderOfferPdf(out, { company, candidate: c, job, offer: o, color, images = {} }) {
   const brand = /^#[0-9a-f]{6}$/i.test(color ?? '') ? color : '#1D4ED8';
   const doc = new PDFDocument({ size: 'A4', margins: { top: 50, bottom: 60, left: 64, right: 64 }, info: { Title: `Offer of employment · ${o.reference}` } });
   doc.pipe(out);
   const L = 64; const W = doc.page.width - 128; const ink = '#0f1729'; const grey = '#64748b';
   const name = company.legalName || company.name;
-  doc.font('Helvetica-Bold').fontSize(18).fillColor(brand).text(name, L, 50, { width: W });
-  doc.font('Helvetica').fontSize(9).fillColor(grey);
-  [company.address, [company.phone, company.email, company.website].filter(Boolean).join('  ·  '), company.pan && `PAN ${company.pan}`].filter(Boolean).forEach((l) => doc.text(l, { width: W }));
-  const y0 = doc.y + 8;
-  doc.moveTo(L, y0).lineTo(L + W, y0).lineWidth(1.2).strokeColor(brand).stroke();
+  const y0 = drawLetterhead(doc, { company: { ...company, legalName: name }, color: brand, logo: images.logo, L, W });
   doc.fontSize(10).fillColor(ink).text(`Ref: ${o.reference}`, L, y0 + 14);
   doc.text(`Date: ${longDate(o.issuedOn)}`, L, y0 + 14, { width: W, align: 'right' });
   doc.moveDown(2).font('Helvetica').fontSize(11).text(`${c.firstName} ${c.lastName}`, L).fillColor(grey).text(c.email, L).fillColor(ink).moveDown();
   doc.font('Helvetica-Bold').text('Subject: Offer of employment', L, doc.y, { underline: true }).moveDown();
   const p = (s) => { doc.font('Helvetica').fontSize(11).fillColor(ink).text(s, L, doc.y, { width: W, align: 'justify', lineGap: 3 }); doc.moveDown(0.8); };
   p(`Dear ${c.firstName},`);
-  p(`We are pleased to offer you the position of ${o.designation} at ${name}${job.location ? `, based in ${job.location}` : ''}. This offer follows your application and interviews with us.`);
+  p(`We are pleased to offer you the position of ${o.designation} at ${name}${job?.location ? `, based in ${job.location}` : ''}. This offer follows your application and interviews with us.`);
   const rows = [
     ['Position', o.designation], ['Employment type', o.employmentType.replace('_', ' ').toLowerCase().replace(/^./, (x) => x.toUpperCase())],
     ['Gross monthly salary', `${money(o.salary)} before statutory deductions`], ['Joining date', longDate(o.joiningDate)],
@@ -514,15 +632,35 @@ function renderOfferPdf(out, { company, candidate: c, job, offer: o, color }) {
   p('Income tax, social security fund contributions and other deductions required by Nepal law apply to your salary. Your employment will also be governed by the Labour Act 2074 and the company\'s policies.');
   p(`Please confirm your acceptance by signing and returning a copy of this letter by ${longDate(o.expiresOn)}. After that date this offer lapses.`);
   p('We look forward to welcoming you to the team.');
+  if (doc.y > doc.page.height - 260) doc.addPage();
   doc.moveDown(0.4).text('Yours sincerely,', L);
-  const sy = doc.y + 44;
+  const sy = doc.y + 48;
+  drawSignatureImage(doc, images.signature, L, sy);
   doc.moveTo(L, sy).lineTo(L + 180, sy).lineWidth(0.6).strokeColor('#94a3b8').stroke();
-  doc.font('Helvetica-Bold').fillColor(ink).text(company.signatoryName || 'Authorised signatory', L, sy + 6);
+  doc.font('Helvetica-Bold').fontSize(11).fillColor(ink).text(company.signatoryName || 'Authorised signatory', L, sy + 6);
   doc.font('Helvetica').fillColor(grey).fontSize(10);
   if (company.signatoryTitle) doc.text(company.signatoryTitle, L);
   doc.text(`For ${name}`, L);
-  doc.moveTo(L + 290, sy).lineTo(L + W, sy).strokeColor('#94a3b8').stroke();
-  doc.fillColor(grey).fontSize(9).text('Accepted by the candidate (signature and date)', L + 290, sy + 6, { width: W - 290 });
+  const signed = o.status === 'ACCEPTED' && o.esign?.signedAt ? o.esign : null;
+  const RX = L + 290; const RW = W - 290;
+  if (signed) {
+    if (signed.signature) {
+      try { doc.image(Buffer.from(signed.signature.split(',')[1], 'base64'), RX, sy - 46, { fit: [RW, 42], valign: 'bottom' }); } catch { /* ignore */ }
+    } else {
+      doc.font('Times-Italic').fontSize(20).fillColor(ink).text(signed.signedName, RX, sy - 28, { width: RW, lineBreak: false });
+    }
+  }
+  doc.moveTo(RX, sy).lineTo(L + W, sy).lineWidth(0.6).strokeColor('#94a3b8').stroke();
+  doc.font('Helvetica').fillColor(grey).fontSize(9).text(signed ? `Accepted by ${signed.signedName}` : 'Accepted by the candidate (signature and date)', RX, sy + 6, { width: RW });
+  if (signed) {
+    doc.moveDown(2.2);
+    const by = Math.max(doc.y, sy + 70);
+    doc.roundedRect(L, by, W, 54, 4).lineWidth(0.5).strokeColor('#e5e9f0').stroke();
+    doc.font('Helvetica-Bold').fontSize(8.5).fillColor(ink).text('Signed electronically', L + 10, by + 8);
+    doc.font('Helvetica').fontSize(8).fillColor(grey)
+      .text(`${signed.signedName} accepted this offer on ${formatBsAdTime(new Date(signed.signedAt))} through a private link sent to ${signed.sentTo ?? c.email}${signed.ip ? `, from IP ${signed.ip}` : ''}.`, L + 10, by + 20, { width: W - 20 })
+      .text(`Offer terms fingerprint (SHA-256): ${signed.fingerprint}`, L + 10, doc.y + 2, { width: W - 20 });
+  }
   doc.end();
 }
 

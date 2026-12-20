@@ -481,6 +481,13 @@ The owner asked to "complete all the roadmap things" from the website, in this o
 - **SMS** (`services/sms.service.js`): the company's own Sparrow SMS (`https://api.sparrowsms.com/v2/sms/`, `token`/`from`/`to`/`text`) or Aakash SMS (`https://sms.aakashsms.com/sms/v3/send`, `auth_token`/`to`/`text`) account. Settings → SMS: provider, sender ID (Sparrow), API token (write-only, AES-GCM in tenant setting `sms.config`, only the last 4 characters shown), which messages go by SMS (reminders, leave decisions) and a test message. Routes `GET/PUT /api/v1/sms`, `POST /api/v1/sms/test` (`settings:configure`). `notifyUsers(..., { sms: 'reminders' | 'leave' })` queues an `sms` job with user ids and text only; the worker reads phones (employee `phone`, Nepali mobiles only) and the token, and logs counts, never numbers or text. Not tested against the live gateways from the sandbox (no network); responses follow each provider's public docs.
 - Tests: `tests/reminders-sms.test.js` (9).
 
+## 12e. Letterhead images, offer e-signature, performance PDF
+
+- **Letterhead logo and signature:** `POST/GET/DELETE /letters/settings/images/:kind` (`logo` | `signature`; PNG/JPEG checked by bytes, ≤ 1 MB; files with owner type `OTHER`). Ids live in the `letters.letterhead` setting (`logoFileId`, `signatureFileId`); saving the text keeps them. `services/letters.js` has `drawLetterhead`, `drawSignatureImage` and `letterheadImages(t, ids)`, used by HR letters, offer letters and the performance PDF. HR letters snapshot the ids at issue, so old letters keep printing as issued.
+- **Offer e-signature:** `POST /recruitment/candidates/:id/offer/esign` emails the candidate a private link `https://<slug>.<root>/offer/<token>` (32 random bytes; only its SHA-256 is stored in `offer.esign.tokenHash`, never returned; sending again replaces it). Public routes on the company address (`/api/v1/offer-sign/:token`, `/pdf`, `/accept`, `/decline`, rate-limited). Accepting needs the exact full name and the agreement tick; an optional drawn signature (PNG data URL ≤ 120 KB) is kept in the offer. Stored: name, time, IP, user agent, method, SHA-256 fingerprint of the offer terms. The offer PDF prints the signature and a "Signed electronically" record. HR is notified. Frontend: `pages/Esign.jsx` (`OfferSign` public page at `/offer/:token`, `OfferEsign` on the candidate page). This is an electronic acceptance record, not a CA-issued digital signature under the Electronic Transactions Act 2063.
+- **Performance PDF:** `GET /performance/employees/:id/pdf?from&to` (same access as the page; own record always), `services/performance-pdf.js`, audited as `performance.export_pdf`. Button "PDF" on the performance page.
+- Tests: `tests/letterhead-esign-pdf.test.js` (7).
+
 ## 13. Integrations
 
 - **Email:**
@@ -648,7 +655,6 @@ These notes describe the cloud workspace earlier sessions used. A new session ma
 **Possible improvements raised but not done:**
 - Gantt view (a month calendar exists, see §12c).
 - Team leaders seeing missing reports per day in a calendar.
-- Exporting a single employee's performance as a PDF.
 
 ## 19. Suggested next steps
 

@@ -17,6 +17,9 @@ export const upload = multer({ storage: multer.memoryStorage(), limits: { fileSi
 const SIGNATURES = { 'application/pdf': [0x25, 0x50, 0x44, 0x46], 'image/png': [0x89, 0x50, 0x4e, 0x47], 'image/jpeg': [0xff, 0xd8, 0xff] };
 export const sniffOk = (buf, mime) => !!SIGNATURES[mime] && SIGNATURES[mime].every((b, i) => buf[i] === b);
 
+/** 'image/png' or 'image/jpeg' when the bytes are one of those, else null. */
+export const sniffImage = (buf) => (sniffOk(buf, 'image/png') ? 'image/png' : sniffOk(buf, 'image/jpeg') ? 'image/jpeg' : null);
+
 /** Validate an uploaded file; throws a field error on `field` when the type is not allowed. */
 export function checkUpload(file, field = 'file') {
   if (!sniffOk(file.buffer, file.mimetype)) throw BadRequest('Only PDF, PNG or JPEG files are allowed', [{ path: field, message: 'Use a PDF, PNG or JPEG file' }]);

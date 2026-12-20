@@ -5,6 +5,7 @@ import { Briefcase, Calendar, Copy, Download, ExternalLink, FileText, MapPin, Pl
 import { Button, Card, CardBody, CardHeader, DataTable, Dialog, EmptyState, Field, Input, Select, Skeleton, Textarea, Checkbox, Badge, cn, useToast } from '@hrms/shared-ui';
 import { api, useAuth, useAction, PageHeader, StatusBadge, npr, dt, todayKtm, addDays } from '../lib.jsx';
 import { PersonPicker, PeoplePicker, Tabs, BackLink, ErrorNote, Rating, Stars, label, useDownload } from './kit.jsx';
+import { OfferEsign } from './Esign.jsx';
 
 const STAGES = ['APPLIED', 'SCREENING', 'INTERVIEW', 'OFFER', 'HIRED'];
 const STAGE_LABEL = { APPLIED: 'Applied', SCREENING: 'Screening', INTERVIEW: 'Interview', OFFER: 'Offer', HIRED: 'Hired', REJECTED: 'Rejected', WITHDRAWN: 'Withdrawn' };
@@ -261,7 +262,8 @@ export function CandidateDetail() {
                 <div className="flex justify-between"><span className="text-ink-500">Position</span><span className="font-medium">{c.offer.designation}</span></div>
                 <div className="flex justify-between"><span className="text-ink-500">Monthly salary</span><span className="font-medium tabular-nums">{npr(c.offer.salary)}</span></div>
                 <div className="flex justify-between"><span className="text-ink-500">Joining date</span><span className="font-medium">{dt(c.offer.joiningDate)}</span></div>
-                {c.stage === 'OFFER' && c.offer.status === 'SENT' && ab.offer && <div className="flex gap-2 pt-2"><Button size="sm" variant="secondary" onClick={() => respond.mutate({ accepted: true })}><CheckCircle2 className="size-4" />Accepted</Button><Button size="sm" variant="ghost" onClick={() => respond.mutate({ accepted: false })}>Declined</Button></div>}
+                <div className="pt-2"><OfferEsign c={c} canSend={ab.offer} invalidate={inv} /></div>
+                {c.stage === 'OFFER' && c.offer.status === 'SENT' && ab.offer && <div className="flex flex-wrap items-center gap-2 pt-1"><span className="text-xs text-ink-500">Answered another way?</span><Button size="sm" variant="secondary" onClick={() => respond.mutate({ accepted: true })}><CheckCircle2 className="size-4" />Accepted</Button><Button size="sm" variant="ghost" onClick={() => respond.mutate({ accepted: false })}>Declined</Button></div>}
               </CardBody>
             </Card>
           )}
@@ -333,7 +335,7 @@ function eventText(e) {
     case 'NOTE': return d.note;
     case 'INTERVIEW': return d.status ? `${d.round} ${d.status === 'CANCELLED' ? 'cancelled' : 'marked done'}` : `Interview scheduled: ${d.round}, ${dt(d.scheduledAt, true)}`;
     case 'FEEDBACK': return `Scorecard for ${d.round}: ${d.rating}/5, ${REC[d.recommendation]?.toLowerCase()}`;
-    case 'OFFER': return d.status ? `Offer ${d.status.toLowerCase()}` : `Offer made: ${npr(d.salary)} a month, joining ${dt(d.joiningDate)}`;
+    case 'OFFER': return d.esign === 'SENT' ? 'Offer emailed for e-signature' : d.status ? `Offer ${d.status.toLowerCase()}${d.esign ? ' through the signing link' : ''}` : `Offer made: ${npr(d.salary)} a month, joining ${dt(d.joiningDate)}`;
     case 'HIRED': return `Hired as employee ${d.employeeCode}, joining ${dt(d.joinedOn)}`;
     case 'EMAIL': return 'Outcome email sent to the candidate';
     default: return e.type;
