@@ -465,6 +465,12 @@ The owner asked to "complete all the roadmap things" from the website, in this o
 
 **Website polish (pull request #3):** shorter hero with a lighter scene; a "one system" section linking the whole suite; scroll reveals (`Reveal`, `useInView` in `marketing/src/components/core.jsx`; only elements below the fold are hidden, so prerendered pages and no-JS visitors see everything) and count-up prices (`CountUp`) on the plan cards; the plan name on the dark Professional card was invisible and is fixed. Migration 015 updates the Professional and Business highlights to list the shipped modules, only where a Super Admin has not edited them. The `UI check` also opens the marketing site (`infrastructure/ci/marketing-screens.mjs`, served by `vite preview` on port 4176; use trailing-slash URLs there, because the preview server otherwise returns the homepage HTML for every path and React reports false hydration errors).
 
+## 12c. Task attachments, repeating tasks and calendar (migration 022)
+
+- **Attachments:** `POST /tasks/:id/attachments` (multipart `file`), `GET /tasks/:id/attachments/:fileId` (download), `DELETE /tasks/:id/attachments/:fileId`. Stored as `files` rows with owner type `TASK_ATTACHMENT`; up to 20 per task, checked by content in `services/uploads.js#checkAttachment` (PDF, images, Office, plain text/CSV). Anyone who can see the task may attach; only the uploader or a manager may remove. Each change logs `ATTACHMENT` activity. `GET /tasks/:id` returns `attachments`.
+- **Repeating tasks:** table `task_recurrences` (DAILY with optional weekdays, WEEKLY on weekdays, MONTHLY on a day of the Nepali (BS) or English (AD) month; day 32 = last day). Routes: `GET /tasks/recurring`, `POST /tasks/recurring/preview`, `GET /tasks/recurring/occurrences?from&to` (planned dates, max 62 days), `POST /tasks/recurring`, `PATCH /tasks/recurring/:rid` (edit, pause/resume via `active`), `DELETE /tasks/recurring/:rid`. Rules follow `tasks:create` scope; the assignee cannot change a manager's schedule. The worker job `recurring-tasks` runs hourly at :05 (Asia/Kathmandu), creates one normal task per date (unique on rule + start date, so a rerun never duplicates), copies the steps and notifies the assignee. A missed run catches up only the latest date. Logic: `services/task-recurrence.js`. Tests: `tests/task-recurring-attachments.test.js`.
+- **Frontend:** `company-app/src/pages/TaskPlanning.jsx`. Tasks page has List, Board and Calendar (BS month grid with AD day numbers; agenda list on phones; planned repeats shown dashed). `/tasks/recurring` lists schedules. Task detail has a Files card. `GET /tasks` accepts `dueFrom`/`dueTo`.
+
 ## 13. Integrations
 
 - **Email:**
@@ -631,10 +637,7 @@ These notes describe the cloud workspace earlier sessions used. A new session ma
 **Dated documentation:** `documentation/database/schema.md` and `architecture/overview.md` predate migrations 007–012.
 
 **Possible improvements raised but not done:**
-- File attachments on tasks.
-- Recurring tasks.
-- Sub-tasks or checklists.
-- Gantt or calendar view.
+- Gantt view (a month calendar exists, see §12c).
 - Team leaders seeing missing reports per day in a calendar.
 - Exporting a single employee's performance as a PDF.
 
@@ -642,7 +645,7 @@ These notes describe the cloud workspace earlier sessions used. A new session ma
 
 1. Confirm production is on `2e2bee8` and that sign-in, the dashboard, tasks and daily reports work live. Check the worker logs at 09:30 and 18:00 for the reminder jobs.
 2. Help the owner set up reporting managers and roles in the `lishnu` workspace.
-3. If he asks for more on work management, the natural additions are task attachments, recurring tasks and checklists.
+3. Task attachments, repeating tasks and the calendar view are built (§12c).
 4. MFA (TOTP) for Super Admin staff and company owners.
 5. Gather the owner's feedback on the stage 2 modules (§12b) once deployed; likely next asks: email reminders for surveys and reviews, offer e-signature, a logo upload for the letterhead.
 6. Refresh `documentation/database/schema.md` from migrations 001–014.
