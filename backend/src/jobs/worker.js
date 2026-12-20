@@ -6,7 +6,8 @@
  *  - recurring-tasks: hourly, creates tasks from repeating schedules
  *  - attendance: daily late / missing punch / absence follow-up (09:15); check-out reminders (every 5 min)
  *  - devices: offline alerts (every 5 min), raw punch/log retention (daily)
- *  - notifications: email delivery with retries; delivery is logged
+ *  - hr reminders: surveys closing, review deadlines, approvals waiting (10:00)
+ *  - notifications: email and SMS delivery with retries; delivery is logged (never the phone or text)
  */
 import { Worker } from 'bullmq';
 import { env } from '../config/env.js';
@@ -15,6 +16,8 @@ import { QUEUES, getQueue, enqueueEmail, closeQueues } from './queues.js';
 import { sweepSubscriptions } from '../services/subscription.service.js';
 import { sys, closeDatabase } from '../database/index.js';
 import { sendEmail } from '../services/email.service.js';
+import { deliverSms } from '../services/sms.service.js';
+import { hrReminders } from '../services/hr/reminders.js';
 import { verifyProviderPayment, createRenewalInvoices } from '../services/billing.service.js';
 import { Op } from 'sequelize';
 import { documentExpiryAlerts } from '../services/hr/document-alerts.js';
@@ -69,6 +72,7 @@ const subscriptionWorker = new Worker(QUEUES.SUBSCRIPTIONS, async (job) => {
   if (job.name === 'work-reminders') return workReminders();
   if (job.name === 'recurring-tasks') return runRecurrences();
   if (job.name === 'report-reminders') return reportReminders();
+  if (job.name === 'hr-reminders') return hrReminders();
   if (job.name === 'subscription-notices') return subscriptionNotices();
   if (job.name === 'device-retention') return deviceRetention();
   if (job.name !== 'lifecycle-sweep') return;
@@ -82,6 +86,7 @@ const subscriptionWorker = new Worker(QUEUES.SUBSCRIPTIONS, async (job) => {
 
 const notificationWorker = new Worker(QUEUES.NOTIFICATIONS, async (job) => {
   if (job.name === 'email') return sendEmail(job.data);
+  if (job.name === 'sms') return deliverSms(job.data);
   return null;
 }, { connection, concurrency: 10 });
 
@@ -101,6 +106,7 @@ await subsQ.upsertJobScheduler('attendance-alerts', { pattern: '15 9 * * *', tz:
 // Repeating tasks: hourly, so each company gets today's tasks soon after midnight in its own time zone (safe to repeat).
 await subsQ.upsertJobScheduler('recurring-tasks', { pattern: '5 * * * *', tz: 'Asia/Kathmandu' }, { name: 'recurring-tasks' });
 await subsQ.upsertJobScheduler('work-reminders', { pattern: '30 9 * * *', tz: 'Asia/Kathmandu' }, { name: 'work-reminders' });
+await subsQ.upsertJobScheduler('hr-reminders', { pattern: '0 10 * * *', tz: 'Asia/Kathmandu' }, { name: 'hr-reminders' });
 await subsQ.upsertJobScheduler('report-reminders', { pattern: '0 18 * * *', tz: 'Asia/Kathmandu' }, { name: 'report-reminders' });
 await subsQ.upsertJobScheduler('device-offline', { every: 5 * 60_000 }, { name: 'device-offline' });
 await subsQ.upsertJobScheduler('clock-out-reminders', { every: 5 * 60_000 }, { name: 'clock-out-reminders' });

@@ -1,12 +1,14 @@
 import { app, sys } from '../../database/index.js';
-import { enqueueEmail } from '../../jobs/queues.js';
+import { enqueueEmail, enqueueSms } from '../../jobs/queues.js';
+import { smsText } from '../sms.service.js';
 import { env } from '../../config/env.js';
 
 /**
- * In-app notification (+ optional email) to tenant users, inside the caller's
- * tenant transaction. Emails are queued only after commit.
+ * In-app notification (+ optional email and SMS) to tenant users, inside the caller's
+ * tenant transaction. Emails and SMS are queued only after commit. `sms` names the kind of
+ * message ('reminders', 'leave'); it is sent only when the company turned SMS on for it.
  */
-export async function notifyUsers(t, userIds, { type, title, body, link, email = false, cta }) {
+export async function notifyUsers(t, userIds, { type, title, body, link, email = false, cta, sms = null }) {
   const ids = [...new Set(userIds.filter(Boolean))];
   if (!ids.length) return;
   await app.Notification.bulkCreate(ids.map((userId) => ({ tenantId: t.tenantId, userId, type, title, body: body ?? null, link: link ?? null, readAt: null })), { transaction: t });
@@ -20,6 +22,7 @@ export async function notifyUsers(t, userIds, { type, title, body, link, email =
     }
     t.afterCommit(() => Promise.all(users.map((u) => enqueueEmail({ tenantId: t.tenantId, to: u.email, template: 'notification.generic', data: { title, body, url, cta: cta ?? undefined } }))));
   }
+  if (sms) t.afterCommit(() => enqueueSms({ tenantId: t.tenantId, userIds: ids, text: smsText(title, body), event: sms }));
 }
 
 /** Users (ids) who hold a permission at COMPANY scope — e.g. HR approvers. */
