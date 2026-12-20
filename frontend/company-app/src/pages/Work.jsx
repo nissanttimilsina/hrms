@@ -54,6 +54,8 @@ export function DueLabel({ task, short }) {
   if (open && d < 0) return <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium text-danger-600"><AlertTriangle className="size-3.5" />{short ? `${-d}d late` : `Overdue by ${-d} day${d === -1 ? '' : 's'}`}</span>;
   if (open && d === 0) return <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium text-warning-700"><Clock3 className="size-3.5" />Due today</span>;
   if (open && d === 1) return <span className="whitespace-nowrap text-xs text-ink-700">Due tomorrow</span>;
+  if (short && open && d > 1 && d <= 14) return <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-ink-500"><Calendar className="size-3.5" />In {d} days</span>;
+  if (short) return <span className="inline-flex min-w-0 items-center gap-1 text-xs text-ink-500"><Calendar className="size-3.5 shrink-0" /><span className="truncate">{dt(task.dueOn)}</span></span>;
   return <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-ink-500"><Calendar className="size-3.5" />{dt(task.dueOn)}</span>;
 }
 export const Stars = ({ value, size = 'size-4' }) => (
@@ -219,8 +221,8 @@ export function Tasks({ mineOnly }) {
       {sum && (
         <div className="mb-4 grid grid-cols-3 gap-2 lg:grid-cols-6">
           {chips.map(([l, n, f, cls]) => (
-            <button key={l} type="button" onClick={() => { if (mode === 'board') switchMode('list'); list.set(f); }} className="rounded-lg border border-line bg-white px-3 py-2.5 text-left transition-colors hover:border-brand-500">
-              <p className={cn('text-xl font-semibold tabular-nums text-ink-900', n > 0 && cls)}>{n}</p><p className="text-xs text-ink-500">{l}</p>
+            <button key={l} type="button" onClick={() => { if (mode === 'board') switchMode('list'); list.set(f); }} className={cn('rounded-lg border bg-white px-3 py-2.5 text-left shadow-card transition-colors hover:border-brand-500', n > 0 && cls === 'text-danger-600' ? 'border-danger-600/25' : 'border-line')}>
+              <p className={cn('text-xl font-semibold tabular-nums', n > 0 && cls ? cls : 'text-ink-900')}>{n}</p><p className="text-xs text-ink-500">{l}</p>
             </button>
           ))}
         </div>
@@ -256,35 +258,47 @@ export function Tasks({ mineOnly }) {
   );
 }
 
+const COLUMN_TOP = { TODO: 'border-t-ink-400', IN_PROGRESS: 'border-t-brand-600', BLOCKED: 'border-t-danger-600', IN_REVIEW: 'border-t-warning-600', DONE: 'border-t-success-600' };
+
 function Board({ tasks, loading, onOpen, onMove, showAssignee }) {
   const [drag, setDrag] = useState(null);
   const [over, setOver] = useState(null);
   if (loading) return <div className="grid gap-3 md:grid-cols-5">{BOARD.map((s) => <Skeleton key={s} className="h-80" />)}</div>;
   return (
-    <div className="grid gap-3 overflow-x-auto pb-2 md:grid-cols-5">
+    // Phones: one column at a time, swipe sideways. Desktop: five columns side by side.
+    <div className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-3 md:mx-0 md:grid md:snap-none md:grid-cols-5 md:overflow-visible md:px-0">
       {BOARD.map((s) => {
         const items = tasks.filter((t) => t.status === s);
+        const late = items.filter((t) => t.overdue).length;
         return (
           <section key={s} aria-label={STATUS[s].label}
             onDragOver={(e) => { e.preventDefault(); setOver(s); }} onDragLeave={() => setOver(null)}
             onDrop={(e) => { e.preventDefault(); setOver(null); if (drag) onMove(drag, s); setDrag(null); }}
-            className={cn('flex min-h-64 min-w-52 flex-col rounded-xl border bg-canvas p-2 transition-colors', over === s ? 'border-brand-500 bg-brand-50/50' : 'border-line')}>
-            <header className="flex items-center justify-between px-1.5 pb-2 pt-1">
-              <span className="flex items-center gap-2 text-sm font-semibold text-ink-900"><span className={cn('size-2 rounded-full', STATUS[s].dot)} />{STATUS[s].label}</span>
-              <span className="rounded-full bg-white px-2 text-xs font-medium tabular-nums text-ink-500">{items.length}</span>
+            className={cn('flex min-h-64 w-[82vw] max-w-sm shrink-0 snap-start flex-col rounded-xl border border-t-[3px] bg-canvas p-2 transition-colors md:w-auto md:max-w-none md:shrink',
+              COLUMN_TOP[s], over === s ? 'border-brand-500 bg-brand-50/50' : 'border-line')}>
+            <header className="flex items-center justify-between gap-2 px-1.5 pb-2 pt-1">
+              <span className="flex min-w-0 items-center gap-2 text-sm font-semibold text-ink-900"><span className={cn('size-2 shrink-0 rounded-full', STATUS[s].dot)} /><span className="truncate">{STATUS[s].label}</span></span>
+              <span className="flex shrink-0 items-center gap-1">
+                {late > 0 && s !== 'DONE' && <span className="rounded-full bg-danger-50 px-1.5 text-[11px] font-medium text-danger-700" title={`${late} overdue`}>{late} late</span>}
+                <span className="rounded-full bg-white px-2 text-xs font-medium tabular-nums text-ink-500 ring-1 ring-line">{items.length}</span>
+              </span>
             </header>
             <div className="flex flex-1 flex-col gap-2">
               {items.map((t) => (
                 <button key={t.id} type="button" draggable onDragStart={() => setDrag(t)} onDragEnd={() => setDrag(null)} onClick={() => onOpen(t)}
-                  className={cn('rounded-lg border bg-white p-3 text-left shadow-card transition hover:border-brand-500', t.overdue ? 'border-danger-600/30' : 'border-line', drag?.id === t.id && 'opacity-50')}>
+                  className={cn('group min-w-0 rounded-lg border bg-white p-3 text-left shadow-card transition hover:-translate-y-px hover:border-brand-500 hover:shadow-md',
+                    t.overdue ? 'border-danger-600/30' : 'border-line', drag?.id === t.id && 'opacity-50')}>
                   <div className="flex items-center justify-between gap-2"><span className="text-[11px] font-medium text-ink-400">{t.key}</span><PriorityFlag value={t.priority} withLabel={false} /></div>
-                  <p className="mt-1 line-clamp-2 text-sm font-medium text-ink-900">{t.title}</p>
-                  {t.project && <p className="mt-1 flex items-center gap-1.5 text-xs text-ink-500"><span className="size-1.5 rounded-full" style={{ background: t.project.color }} />{t.project.name}</p>}
-                  {t.progress > 0 && t.status !== 'DONE' && <ProgressBar value={t.progress} className="mt-2.5" />}
-                  <div className="mt-2.5 flex items-center justify-between gap-2"><DueLabel task={t} short />{showAssignee && <Avatar name={t.assignee.name} className="size-6" />}</div>
+                  <p className={cn('mt-1 line-clamp-2 text-sm font-medium', s === 'DONE' ? 'text-ink-500' : 'text-ink-900 group-hover:text-brand-700')}>{t.title}</p>
+                  {t.project && <p className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-ink-500"><span className="size-1.5 shrink-0 rounded-full" style={{ background: t.project.color }} /><span className="truncate">{t.project.name}</span></p>}
+                  {t.progress > 0 && s !== 'DONE' && <div className="mt-2.5 flex items-center gap-2"><ProgressBar value={t.progress} className="flex-1" /><span className="text-[11px] tabular-nums text-ink-500">{t.progress}%</span></div>}
+                  <div className="mt-2.5 flex min-w-0 items-center justify-between gap-2">
+                    <span className="min-w-0">{s === 'DONE' ? <span className="inline-flex items-center gap-1 text-xs text-success-700"><CheckCircle2 className="size-3.5" />Done</span> : <DueLabel task={t} short />}</span>
+                    {showAssignee && <span className="shrink-0" title={t.assignee.name}><Avatar name={t.assignee.name} className="size-6" /></span>}
+                  </div>
                 </button>
               ))}
-              {!items.length && <p className="px-2 py-6 text-center text-xs text-ink-400">Drop tasks here</p>}
+              {!items.length && <p className="rounded-lg border border-dashed border-line px-2 py-6 text-center text-xs text-ink-400">{s === 'BLOCKED' ? 'Nothing blocked' : 'Drop tasks here'}</p>}
             </div>
           </section>
         );
@@ -609,18 +623,21 @@ function AiReportReview({ onDone }) {
     onError: (e) => toast.error('Could not review', e.message),
   });
   if (!can || !data) return null;
+  const state = !data.ai ? ['neutral', 'Not set up'] : data.enabled ? ['success', 'On'] : ['neutral', 'Off'];
   return (
     <Card className="mb-5">
       <CardBody className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center">
         <span className="grid size-10 shrink-0 place-items-center rounded-full bg-brand-50 text-brand-700"><Sparkles className="size-5" /></span>
         <div className="min-w-0 flex-1">
-          <p className="font-semibold text-ink-900">AI reviews daily reports</p>
-          <p className="text-sm text-ink-500">{!data.ai ? 'Needs the AI key on the server.' : data.enabled ? `On. Seconds after a report is submitted, the AI compares it with the day's tasks, timer and hours, gives 1 to 5 stars and feedback. You can still change the stars.${data.waiting ? ` ${data.waiting} waiting now.` : ''}` : 'Off. Turn it on to have every submitted report rated with stars and feedback automatically.'}</p>
+          <p className="flex flex-wrap items-center gap-2 font-semibold text-ink-900">AI review of daily reports <Badge tone={state[0]}>{state[1]}</Badge></p>
+          <p className="mt-0.5 text-sm text-ink-500">{!data.ai ? 'Not available on this server yet. Once the AI key is added, the AI can rate each submitted report with 1 to 5 stars and feedback.' : data.enabled ? `Seconds after a report is submitted, the AI compares it with the day's tasks, timer and hours, then gives 1 to 5 stars and feedback. You can still change the stars.${data.waiting ? ` ${data.waiting} waiting now.` : ''}` : "Turn it on to have every submitted report rated with stars and feedback automatically."}</p>
         </div>
-        <div className="flex shrink-0 items-center gap-3">
-          {data.enabled && data.ai && <Button size="sm" variant="secondary" loading={run.isPending} onClick={() => run.mutate()}>Review now</Button>}
-          <Button size="sm" variant={data.enabled ? 'secondary' : 'primary'} disabled={!data.ai} loading={set.isPending} onClick={() => set.mutate(!data.enabled)}>{data.enabled ? 'Turn off' : 'Turn on'}</Button>
-        </div>
+        {(data.ai || data.enabled) && (
+          <div className="flex shrink-0 items-center gap-3">
+            {data.enabled && data.ai && <Button size="sm" variant="secondary" loading={run.isPending} onClick={() => run.mutate()}>Review now</Button>}
+            <Button size="sm" variant={data.enabled ? 'secondary' : 'primary'} loading={set.isPending} onClick={() => set.mutate(!data.enabled)}>{data.enabled ? 'Turn off' : 'Turn on'}</Button>
+          </div>
+        )}
       </CardBody>
     </Card>
   );
@@ -641,10 +658,9 @@ export function WorkReports() {
             <div className="flex max-w-full gap-1 overflow-x-auto border-b border-line" role="tablist">
               {RTABS.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={list.params.status === k} onClick={() => list.set({ status: k })} className={cn('-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium', list.params.status === k ? 'border-brand-600 text-brand-700' : 'border-transparent text-ink-500 hover:text-ink-900')}>{l}</button>)}
             </div>
-            <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto">
-              <Input type="date" className="min-w-0 flex-1 sm:w-64 sm:flex-none" value={range.from} max={range.to} onChange={(e) => { const v = { ...range, from: e.target.value }; setRange(v); list.set(v); }} aria-label="From" />
-              <span className="text-ink-400">to</span>
-              <Input type="date" className="min-w-0 flex-1 sm:w-64 sm:flex-none" value={range.to} max={todayKtm()} onChange={(e) => { const v = { ...range, to: e.target.value }; setRange(v); list.set(v); }} aria-label="To" />
+            <div className="grid w-full grid-cols-1 gap-2 [&>*]:min-w-0 sm:flex sm:w-auto sm:items-center">
+              <label className="block text-xs font-medium text-ink-500 sm:flex sm:items-center sm:gap-2"><span className="mb-1 block sm:mb-0">From</span><Input type="date" className="w-full sm:w-72" value={range.from} max={range.to} onChange={(e) => { const v = { ...range, from: e.target.value }; setRange(v); list.set(v); }} /></label>
+              <label className="block text-xs font-medium text-ink-500 sm:flex sm:items-center sm:gap-2"><span className="mb-1 block sm:mb-0">To</span><Input type="date" className="w-full sm:w-72" value={range.to} max={todayKtm()} onChange={(e) => { const v = { ...range, to: e.target.value }; setRange(v); list.set(v); }} /></label>
             </div>
           </div>
           {list.loading ? <Skeleton className="h-64" /> : !list.rows.length ? (

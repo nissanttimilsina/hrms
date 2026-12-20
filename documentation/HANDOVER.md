@@ -465,6 +465,12 @@ The owner asked to "complete all the roadmap things" from the website, in this o
 
 **Website polish (pull request #3):** shorter hero with a lighter scene; a "one system" section linking the whole suite; scroll reveals (`Reveal`, `useInView` in `marketing/src/components/core.jsx`; only elements below the fold are hidden, so prerendered pages and no-JS visitors see everything) and count-up prices (`CountUp`) on the plan cards; the plan name on the dark Professional card was invisible and is fixed. Migration 015 updates the Professional and Business highlights to list the shipped modules, only where a Super Admin has not edited them. The `UI check` also opens the marketing site (`infrastructure/ci/marketing-screens.mjs`, served by `vite preview` on port 4176; use trailing-slash URLs there, because the preview server otherwise returns the homepage HTML for every path and React reports false hydration errors).
 
+## 12g. UI polish: Tasks board, Employees, Work reports (branch `feat/ui-polish-tasks-employees-reports`)
+- **Tasks board** (`Work.jsx` `Board`): coloured column tops, a "N late" count per column, cards keep the avatar inside on long dates (short due label: "In 3 days", "Due today", "2d late"), and on phones the columns scroll sideways with snap instead of squeezing. Stat chips turn red or amber only when the number is above zero (`cn()` is clsx, so conflicting text colours are now chosen, not stacked).
+- **Employees** (`People.jsx`): avatar with name, designation and email; mono employee ID; department with branch under it; phones get a card list with pagination instead of a wide table. `PersonAvatar` is exported for reuse.
+- **Work reports**: the AI review card shows a clear On / Off / Not set up badge and no dead button when the server has no AI key (it can still be turned off if it was on). Date range inputs have labels and no longer cut off the BS date.
+- **Shared** (`app-kit.jsx`): `StatusBadge` shows sentence case ("In progress", not "IN_PROGRESS"); `Filters` sit in a two-column grid on phones.
+
 ## 13. Integrations
 
 - **Email:**

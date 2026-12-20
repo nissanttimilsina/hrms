@@ -164,7 +164,8 @@ const TONES = {
   SUBMITTED: 'warning', MANAGER_APPROVED: 'info', APPROVED: 'success', SCHEDULED: 'info', ISSUED: 'success', REJECTED: 'danger', REVOKED: 'danger',
   SUSPENDED: 'danger', FAILED: 'danger', VOID: 'neutral', LOST: 'danger', CANCELLED: 'neutral', EXPIRED: 'danger', URGENT: 'danger', ARCHIVED: 'neutral', DISABLED: 'danger', REFUNDED: 'neutral', CLOSED: 'neutral',
 };
-export const StatusBadge = ({ value }) => (value ? <Badge tone={TONES[value] ?? 'neutral'} dot>{String(value).replace(/_/g, ' ').toLowerCase()}</Badge> : null);
+const sentence = (v) => { const s = String(v).replace(/_/g, ' ').toLowerCase(); return s.charAt(0).toUpperCase() + s.slice(1); };
+export const StatusBadge = ({ value }) => (value ? <Badge tone={TONES[value] ?? 'neutral'} dot>{sentence(value)}</Badge> : null);
 
 export const npr = (n) => (n == null ? '—' : `NPR ${Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`);
 /** Date pickers are in AD (the browser's calendar); show the BS date under them so people can check it. */
@@ -179,9 +180,9 @@ export const dt = (v, withTime) => formatBsAd(v, { withTime: !!withTime });
 
 export function Filters({ list, search = true, selects = [] }) {
   return (
-    <div className="mb-4 flex flex-wrap gap-2">
-      {search && <Input placeholder="Search…" className="max-w-xs" defaultValue={list.params.search ?? ''} onChange={(e) => list.set({ search: e.target.value || undefined })} aria-label="Search" />}
-      {selects.map((s) => <div key={s.name} className="w-44"><Select value={list.params[s.name] ?? ''} placeholder={s.label} options={s.options.map((o) => (typeof o === 'string' ? { value: o, label: o.replace(/_/g, ' ').toLowerCase() } : o))} onChange={(e) => list.set({ [s.name]: e.target.value || undefined })} aria-label={s.label} /></div>)}
+    <div className="mb-4 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+      {search && <Input placeholder="Search…" className="col-span-2 sm:max-w-xs" defaultValue={list.params.search ?? ''} onChange={(e) => list.set({ search: e.target.value || undefined })} aria-label="Search" />}
+      {selects.map((s) => <div key={s.name} className="min-w-0 sm:w-44"><Select value={list.params[s.name] ?? ''} placeholder={s.label} options={s.options.map((o) => (typeof o === 'string' ? { value: o, label: o.replace(/_/g, ' ').toLowerCase() } : o))} onChange={(e) => list.set({ [s.name]: e.target.value || undefined })} aria-label={s.label} /></div>)}
     </div>
   );
 }
