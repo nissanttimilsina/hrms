@@ -10,7 +10,9 @@ import { dailyRegister } from '../../services/hr/attendance.js';
 import { scopeWhere } from '../../services/rbac.service.js';
 import { notifyUsers } from '../../services/hr/notify.js';
 import { asyncHandler, ok, created } from '../../utils/http.js';
-import { NotFound } from '../../utils/errors.js';
+import { NotFound, BadRequest } from '../../utils/errors.js';
+import { encryptField, decryptField } from '../../services/hr/field-crypto.js';
+import { SMS_PROVIDERS, nepalMobile, sendSms } from '../../services/sms.service.js';
 
 /** Workspace-wide endpoints: dashboard, announcements, notifications, company settings. */
 export const workspaceRouter = Router();
@@ -106,8 +108,51 @@ workspaceRouter.post('/notifications/read', validate({ body: z.object({ ids: z.a
   return ok(res, { read: true });
 }));
 
+// --------------------------------------------------------------------------- SMS gateway (the company's own Sparrow or Aakash account)
+// The token is write-only: it is stored encrypted and only its last 4 characters are ever shown.
+const smsView = (v) => ({
+  provider: v?.provider ?? null, sender: v?.sender ?? '', events: { reminders: !!v?.events?.reminders, leave: !!v?.events?.leave },
+  tokenSet: !!v?.tokenEnc, tokenHint: v?.tokenHint ?? null,
+  providers: Object.entries(SMS_PROVIDERS).map(([key, p]) => ({ key, label: p.label })),
+});
+workspaceRouter.get('/sms', requirePermission('settings:view'), asyncHandler(async (req, res) => {
+  const row = await req.tx((t) => app.TenantSetting.findOne({ where: { key: 'sms.config' }, transaction: t }));
+  return ok(res, smsView(row?.value));
+}));
+workspaceRouter.put('/sms', requirePermission('settings:configure'), validate({ body: z.object({
+  provider: z.enum(Object.keys(SMS_PROVIDERS)).nullable(),
+  sender: z.string().trim().max(20).regex(/^[A-Za-z0-9 _-]*$/, 'Letters and numbers only').optional(),
+  token: z.string().trim().min(8).max(200).optional(),
+  events: z.object({ reminders: z.boolean(), leave: z.boolean() }).strict().optional(),
+}).strict() }), asyncHandler(async (req, res) => {
+  const b = req.body;
+  const out = await req.tx(async (t) => {
+    const row = await app.TenantSetting.findOne({ where: { key: 'sms.config' }, transaction: t });
+    const prev = row?.value ?? {};
+    const next = b.provider === null ? {} : {
+      ...prev, provider: b.provider, sender: b.sender ?? prev.sender ?? '', events: b.events ?? prev.events ?? { reminders: true, leave: true },
+      ...(b.token && { tokenEnc: encryptField(b.token), tokenHint: b.token.slice(-4) }),
+    };
+    if (b.provider && b.provider !== prev.provider && !b.token) throw BadRequest('Enter the API token for this SMS provider', [{ path: 'token', message: 'Required' }]);
+    if (row) await row.update({ value: next }, { transaction: t });
+    else await app.TenantSetting.create({ tenantId: req.auth.tenantId, key: 'sms.config', value: next }, { transaction: t });
+    await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'settings.sms', entityType: 'setting', entityId: 'sms.config', after: { provider: next.provider ?? null, sender: next.sender ?? null, events: next.events ?? null, tokenChanged: !!b.token }, req });
+    return smsView(next);
+  });
+  return ok(res, out);
+}));
+workspaceRouter.post('/sms/test', requirePermission('settings:configure'), validate({ body: z.object({ phone: z.string().trim().max(20) }).strict() }), asyncHandler(async (req, res) => {
+  const phone = nepalMobile(req.body.phone);
+  if (!phone) throw BadRequest('Enter a Nepali mobile number, e.g. 98XXXXXXXX', [{ path: 'phone', message: 'Not a Nepali mobile number' }]);
+  const v = (await req.tx((t) => app.TenantSetting.findOne({ where: { key: 'sms.config' }, transaction: t })))?.value;
+  if (!v?.provider || !v.tokenEnc) throw BadRequest('Save the SMS provider and token first');
+  const r = await sendSms({ provider: v.provider, token: decryptField(v.tokenEnc), sender: v.sender, to: [phone], text: 'Test message from Lishnu HRMS. SMS is working.' });
+  if (!r.ok) throw BadRequest(`The SMS was not sent: ${r.error}`);
+  return ok(res, { sent: true });
+}));
+
 // --------------------------------------------------------------------------- company settings
-const SETTING_KEYS = ['org.financial_year_start', 'org.work_week', 'org.employee_id_format', 'branding', 'security.session_idle_minutes', 'locale.preferences'];
+const SETTING_KEYS = ['org.financial_year_start', 'org.work_week', 'org.employee_id_format', 'branding', 'security.session_idle_minutes', 'locale.preferences', 'reminders'];
 workspaceRouter.get('/settings', requirePermission('settings:view'), asyncHandler(async (req, res) => {
   const rows = await req.tx((t) => app.TenantSetting.findAll({ where: { key: SETTING_KEYS }, transaction: t }));
   const tenant = await req.tx((t) => app.Tenant.findByPk(req.auth.tenantId, { attributes: ['name', 'legalName', 'timezone', 'currency', 'locale', 'calendar', 'industry'], transaction: t }));
@@ -121,6 +166,7 @@ workspaceRouter.put('/settings/:key', requirePermission('settings:configure'), v
     branding: z.object({ primaryColor: z.string().regex(/^#[0-9a-fA-F]{6}$/), logoFileId: z.string().uuid().nullable() }).partial().strict(),
     'security.session_idle_minutes': z.number().int().min(5).max(1440),
     'locale.preferences': z.object({ calendar: z.enum(['BS', 'AD']), language: z.enum(['en', 'ne']) }).partial().strict(),
+    reminders: z.object({ surveys: z.boolean(), reviews: z.boolean(), approvals: z.boolean() }).strict(),
     'org.financial_year_start': z.object({ calendar: z.enum(['BS', 'AD']), month: z.number().int().min(1).max(12), day: z.number().int().min(1).max(32) }).strict(),
   };
   const value = schemas[req.params.key].parse(v);

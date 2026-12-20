@@ -37,6 +37,13 @@ export async function enqueueEmail({ tenantId = null, to, template, data = {}, l
   return q.add('email', { tenantId, to, template, data, locale });
 }
 
+/** Queue an SMS for tenant users. Only ids and the text go on the queue; phones and the gateway token are read by the worker. */
+export async function enqueueSms({ tenantId, userIds, text, event }) {
+  const q = getQueue(QUEUES.NOTIFICATIONS);
+  if (!q || !userIds?.length) return null;
+  return q.add('sms', { tenantId, userIds, text, event }, { attempts: 2, backoff: { type: 'exponential', delay: 60_000 } });
+}
+
 export async function closeQueues() {
   await Promise.allSettled(Object.values(queues).map((q) => q.close()));
 }

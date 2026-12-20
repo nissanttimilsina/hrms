@@ -465,6 +465,16 @@ The owner asked to "complete all the roadmap things" from the website, in this o
 
 **Website polish (pull request #3):** shorter hero with a lighter scene; a "one system" section linking the whole suite; scroll reveals (`Reveal`, `useInView` in `marketing/src/components/core.jsx`; only elements below the fold are hidden, so prerendered pages and no-JS visitors see everything) and count-up prices (`CountUp`) on the plan cards; the plan name on the dark Professional card was invisible and is fixed. Migration 015 updates the Professional and Business highlights to list the shipped modules, only where a Super Admin has not edited them. The `UI check` also opens the marketing site (`infrastructure/ci/marketing-screens.mjs`, served by `vite preview` on port 4176; use trailing-slash URLs there, because the preview server otherwise returns the homepage HTML for every path and React reports false hydration errors).
 
+## 12d. Reminders and SMS
+
+- **Daily reminders** (`services/hr/reminders.js`, worker job `hr-reminders` at 10:00 Kathmandu), in-app + email:
+  - Surveys: people who have not answered, 2 days before `closesOn` and on the last day (3 days after opening when there is no closing date).
+  - Performance reviews (active cycles): self review, manager review (grouped per reviewer; no reviewer = HR) and requested peer feedback, 3 days before, the day before, on the due date, then every 3 days late for 2 weeks.
+  - Approvals: one summary a day per approver for leave, expense claims and workflow requests that waited more than 24 h.
+  - The same type and title is never sent to a person twice within 20 h. Companies switch each kind off in Settings (tenant setting `reminders`, all on by default).
+- **SMS** (`services/sms.service.js`): the company's own Sparrow SMS (`https://api.sparrowsms.com/v2/sms/`, `token`/`from`/`to`/`text`) or Aakash SMS (`https://sms.aakashsms.com/sms/v3/send`, `auth_token`/`to`/`text`) account. Settings → SMS: provider, sender ID (Sparrow), API token (write-only, AES-GCM in tenant setting `sms.config`, only the last 4 characters shown), which messages go by SMS (reminders, leave decisions) and a test message. Routes `GET/PUT /api/v1/sms`, `POST /api/v1/sms/test` (`settings:configure`). `notifyUsers(..., { sms: 'reminders' | 'leave' })` queues an `sms` job with user ids and text only; the worker reads phones (employee `phone`, Nepali mobiles only) and the token, and logs counts, never numbers or text. Not tested against the live gateways from the sandbox (no network); responses follow each provider's public docs.
+- Tests: `tests/reminders-sms.test.js` (9).
+
 ## 13. Integrations
 
 - **Email:**
