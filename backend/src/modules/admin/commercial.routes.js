@@ -1,3 +1,4 @@
+import { resetMfa } from '../auth/mfa.routes.js';
 import { Router } from 'express';
 import { listRequests, approveRequest, rejectRequest, pendingCount } from '../../services/subscription-requests.service.js';
 import { z } from 'zod';
@@ -354,8 +355,19 @@ commercialAdminRouter.put('/settings/:key', can('settings:manage'), validate({ p
 
 // =========================================================================== platform staff
 commercialAdminRouter.get('/staff', can('platform_users:manage'), asyncHandler(async (_req, res) => ok(res, await sys.PlatformUser.findAll({
-  attributes: ['id', 'email', 'fullName', 'status', 'lastLoginAt', 'createdAt'], include: [{ model: sys.PlatformRole, as: 'roles', attributes: ['key', 'name'], through: { attributes: [] } }], order: [['createdAt', 'ASC']],
-}))));
+  attributes: ['id', 'email', 'fullName', 'status', 'lastLoginAt', 'createdAt', 'mfaEnabledAt'], include: [{ model: sys.PlatformRole, as: 'roles', attributes: ['key', 'name'], through: { attributes: [] } }], order: [['createdAt', 'ASC']],
+})).map((u) => { const { mfaEnabledAt, ...rest } = u.toJSON(); return { ...rest, mfaEnabled: !!mfaEnabledAt }; })));
+commercialAdminRouter.post('/staff/:id/mfa/reset', can('platform_users:manage'), validate(idParam), asyncHandler(async (req, res) => {
+  if (req.params.id === req.auth.userId) throw Conflict('Use your own account settings to change your two-step verification');
+  const u = await systemDb.transaction(async (t) => {
+    const user = await resetMfa({ subjectType: 'PLATFORM', userId: req.params.id, t });
+    if (!user) throw NotFound('Staff member');
+    await audit({ transaction: t, actor: platformActor(req), action: 'staff.mfa_reset', entityType: 'platform_user', entityId: user.id, after: { email: user.email }, req });
+    return user;
+  });
+  await revokeAllForUser({ subjectType: 'PLATFORM', userId: u.id, reason: 'mfa_reset' });
+  return ok(res, { reset: true });
+}));
 commercialAdminRouter.get('/staff/roles', can('platform_users:manage'), asyncHandler(async (_req, res) => ok(res, await sys.PlatformRole.findAll({ attributes: ['id', 'key', 'name'] }))));
 commercialAdminRouter.post('/staff', can('platform_users:manage'), validate({
   body: z.object({ email: z.string().trim().toLowerCase().email(), fullName: z.string().trim().min(2).max(120), password: passwordPolicy, roleKeys: z.array(z.string()).min(1) }).strict(),

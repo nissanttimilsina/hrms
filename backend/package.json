@@ -36,6 +36,7 @@
     "pg-hstore": "^2.3.4",
     "pino": "^10.4.0",
     "pino-http": "^11.0.0",
+    "qrcode": "^1.5.4",
     "rate-limit-redis": "^6.0.2",
     "sequelize": "^6.37.8",
     "swagger-ui-express": "^5.0.1",

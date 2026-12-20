@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Button, Card, CardBody, CardHeader, DataTable, Skeleton, Textarea, Checkbox, Select, Field, Input, Badge } from '@hrms/shared-ui';
+import { Button, Card, CardBody, CardHeader, DataTable, Skeleton, Textarea, Checkbox, Select, Field, Input, Badge, ConfirmDialog, AccountSecurity } from '@hrms/shared-ui';
 import { api, useAuth, useList, useAction, FormDialog, PageHeader, StatusBadge, Filters, KV, npr, dt } from '../lib.jsx';
 
 // =========================================================================== billing
@@ -331,6 +331,8 @@ export function Staff() {
   const [open, setOpen] = useState(false);
   const create = useAction((b) => api.post('/staff', b), { success: 'Staff member created', onDone: () => { setOpen(false); refetch(); } });
   const upd = useAction(({ id, ...b }) => api.patch(`/staff/${id}`, b), { success: 'Updated', onDone: () => refetch() });
+  const [reset, setReset] = useState(null);
+  const resetMfa = useAction((id) => api.post(`/staff/${id}/mfa/reset`, {}), { success: 'Two-step verification reset', onDone: () => { setReset(null); refetch(); } });
   return (
     <>
       <PageHeader title="Lishnu Tech staff" description="Who can access this portal, and what they can do" actions={<Button onClick={() => setOpen(true)}>Add staff</Button>} />
@@ -338,9 +340,12 @@ export function Staff() {
         { key: 'fullName', header: 'Name', render: (r) => <><p className="font-medium">{r.fullName}</p><p className="text-xs text-ink-400">{r.email}</p></> },
         { key: 'roles', header: 'Roles', render: (r) => r.roles.map((x) => x.name).join(', ') },
         { key: 'status', header: 'Status', render: (r) => <StatusBadge value={r.status} /> },
+        { key: 'mfa', header: 'Two-step', render: (r) => (r.mfaEnabled ? <span className="text-xs font-medium text-success-700">On</span> : <span className="text-xs text-warning-700">Off</span>) },
         { key: 'lastLoginAt', header: 'Last sign-in', render: (r) => dt(r.lastLoginAt, true) },
-        { key: 'a', header: '', render: (r) => r.id !== me.user.id && <Button size="sm" variant="ghost" onClick={() => upd.mutate({ id: r.id, status: r.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE' })}>{r.status === 'ACTIVE' ? 'Disable' : 'Enable'}</Button> },
+        { key: 'a', header: '', render: (r) => r.id !== me.user.id && <div className="flex justify-end gap-1">{r.mfaEnabled && <Button size="sm" variant="ghost" onClick={() => setReset(r)}>Reset two-step</Button>}<Button size="sm" variant="ghost" onClick={() => upd.mutate({ id: r.id, status: r.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE' })}>{r.status === 'ACTIVE' ? 'Disable' : 'Enable'}</Button></div> },
       ]} />
+      <ConfirmDialog open={!!reset} onCancel={() => setReset(null)} onConfirm={() => resetMfa.mutate(reset.id)} loading={resetMfa.isPending} destructive confirmLabel="Reset"
+        title={`Reset two-step verification for ${reset?.fullName ?? ''}?`} description="Use this when they lost their phone and recovery codes. They are signed out everywhere and must set it up again." />
       <FormDialog open={open} onClose={() => setOpen(false)} title="Add staff member" fields={[
         { name: 'fullName', label: 'Full name', required: true }, { name: 'email', label: 'Email', type: 'email', required: true },
         { name: 'password', label: 'Temporary password', type: 'password', required: true, hint: 'Ask them to change it after first sign-in' },
@@ -363,6 +368,17 @@ export function Audit() {
         { key: 'entity', header: 'Entity', render: (r) => (r.entityType ? `${r.entityType} ${String(r.entityId ?? '').slice(0, 8)}` : '—') },
         { key: 'ip', header: 'IP' },
       ]} />
+    </>
+  );
+}
+
+/** Two-step verification and password for the signed-in staff member. */
+export function MySecurity() {
+  const { me, reload, logout } = useAuth();
+  return (
+    <>
+      <PageHeader title="Account security" description={me.user.email} />
+      <div className="max-w-3xl"><AccountSecurity api={api} sessions={false} formatDate={(d) => dt(d, true)} onMfaChange={reload} onPasswordChanged={logout} /></div>
     </>
   );
 }

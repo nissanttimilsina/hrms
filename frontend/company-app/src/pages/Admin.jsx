@@ -1,7 +1,7 @@
 import { useState, useMemo, useEffect } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Button, Card, CardBody, CardHeader, DataTable, Skeleton, Badge, EmptyState, UsageMeter, Select, Checkbox, Textarea, Field, Input, useToast } from '@hrms/shared-ui';
+import { Button, Card, CardBody, CardHeader, DataTable, Skeleton, Badge, EmptyState, UsageMeter, Select, Checkbox, Textarea, Field, Input, useToast, ConfirmDialog } from '@hrms/shared-ui';
 import { api, useAuth, useList, useAction, FormDialog, PageHeader, StatusBadge, KV, npr, dt, fullName } from '../lib.jsx';
 import { MyGithub } from './Github.jsx';
 
@@ -17,6 +17,7 @@ export function Access() {
   const invite = useAction((b) => api.post('/users/invitations', b), { success: (r) => `Invitation sent to ${r.email}`, invalidate: ['/users'], onDone: () => setDlg(null) });
   const resend = useAction((id) => api.post(`/users/${id}/invitation/resend`, {}), { success: (r) => `New invitation sent to ${r.email}`, invalidate: ['/users'] });
   const assign = useAction(({ id, roleIds }) => api.put(`/users/${id}/roles`, { roleIds }), { success: 'Roles updated', invalidate: ['/users'], onDone: () => setDlg(null) });
+  const resetMfa = useAction((id) => api.post(`/users/${id}/mfa/reset`, {}), { success: 'Two-step verification reset', invalidate: ['/users'], onDone: () => setDlg(null) });
   const roleOpts = (roles ?? []).map((r) => ({ value: r.id, label: r.name }));
   return (
     <>
@@ -26,8 +27,10 @@ export function Access() {
         <DataTable loading={users.loading} rows={users.rows} meta={users.meta} onPage={users.page} columns={[
           { key: 'fullName', header: 'Name', render: (r) => <><p className="font-medium">{r.fullName}</p><p className="text-xs text-ink-400">{r.email}</p></> },
           { key: 'roles', header: 'Roles', render: (r) => r.roles.map((x) => x.name).join(', ') || '—' },
-          { key: 'status', header: 'Status', render: (r) => <StatusBadge value={r.status} /> }, { key: 'lastLoginAt', header: 'Last sign-in', render: (r) => dt(r.lastLoginAt, true) },
-          { key: 'x', header: '', render: (r) => <div className="flex justify-end gap-1">{a.can('users:create') && r.status === 'INVITED' && <Button size="sm" variant="ghost" loading={resend.isPending && resend.variables === r.id} onClick={() => resend.mutate(r.id)}>Resend invite</Button>}{a.can('users:manage') && <Button size="sm" variant="ghost" onClick={() => setDlg({ t: 'roles', user: r, sel: r.roles.map((x) => x.id) })}>Change roles</Button>}</div> },
+          { key: 'status', header: 'Status', render: (r) => <StatusBadge value={r.status} /> },
+          { key: 'mfa', header: 'Two-step', render: (r) => (r.mfaEnabled ? <Badge tone="success" dot>On</Badge> : <span className="text-xs text-ink-400">Off</span>) },
+          { key: 'lastLoginAt', header: 'Last sign-in', render: (r) => dt(r.lastLoginAt, true) },
+          { key: 'x', header: '', render: (r) => <div className="flex justify-end gap-1">{a.can('users:create') && r.status === 'INVITED' && <Button size="sm" variant="ghost" loading={resend.isPending && resend.variables === r.id} onClick={() => resend.mutate(r.id)}>Resend invite</Button>}{a.can('users:manage') && <Button size="sm" variant="ghost" onClick={() => setDlg({ t: 'roles', user: r, sel: r.roles.map((x) => x.id) })}>Change roles</Button>}{a.can('users:manage') && r.mfaEnabled && r.id !== a.me.user.id && <Button size="sm" variant="ghost" onClick={() => setDlg({ t: 'mfa', user: r })}>Reset two-step</Button>}</div> },
         ]} />
       ) : (
         <div className="grid gap-3 md:grid-cols-2">
@@ -45,6 +48,8 @@ export function Access() {
           fields={(roles ?? []).map((r) => ({ name: r.id, type: 'checkbox', checkLabel: r.name, span: 1 }))} loading={assign.isPending} error={assign.error}
           onSubmit={(b) => assign.mutate({ id: dlg.user.id, roleIds: Object.entries(b).filter(([, v]) => v).map(([k]) => k) })} />
       )}
+      <ConfirmDialog open={dlg?.t === 'mfa'} onCancel={() => setDlg(null)} onConfirm={() => resetMfa.mutate(dlg.user.id)} loading={resetMfa.isPending} destructive confirmLabel="Reset"
+        title={`Reset two-step verification for ${dlg?.user?.fullName ?? ''}?`} description="Use this when they lost their phone and their recovery codes. They will be signed out everywhere and can sign in with their password, then set it up again." />
       {dlg?.t === 'role' && <RoleEditor role={dlg.role} perms={perms ?? []} onClose={() => setDlg(null)} />}
     </>
   );
@@ -322,6 +327,18 @@ export function Settings() {
           <Field label="Digits"><Input type="number" value={f.padding} disabled={!edit} onChange={(e) => setIdf({ ...f, padding: Number(e.target.value) })} /></Field>
           <Field label="Next number"><Input type="number" value={f.next} disabled={!edit} onChange={(e) => setIdf({ ...f, next: Number(e.target.value) })} /></Field>
           {edit && <Button className="col-span-3 justify-self-start" loading={save.isPending} onClick={() => save.mutate({ key: 'org.employee_id_format', value: f })}>Save</Button>}
+        </CardBody></Card>
+        <Card><CardHeader title="Two-step verification" description="Who must enter a code from their phone when they sign in" /><CardBody className="space-y-3">
+          {[['off', 'Optional', 'Each person decides in their account settings.'], ['admins', 'Required for administrators', 'Company owners and anyone who manages users or settings.'], ['everyone', 'Required for everyone', 'Every person with a login, including employees.']].map(([k, label, hint]) => {
+            const cur = data.settings['security.require_mfa'] ?? 'off';
+            return (
+              <label key={k} className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 ${cur === k ? 'border-brand-500 bg-brand-50/50' : 'border-line'} ${!edit ? 'cursor-default opacity-70' : ''}`}>
+                <input type="radio" name="require-mfa" className="mt-1 accent-brand-600" checked={cur === k} disabled={!edit || save.isPending} onChange={() => save.mutate({ key: 'security.require_mfa', value: k })} />
+                <span><span className="block text-sm font-medium text-ink-900">{label}</span><span className="block text-xs text-ink-500">{hint}</span></span>
+              </label>
+            );
+          })}
+          <p className="text-xs text-ink-500">People it covers are asked to set it up the next time they open the app, and cannot use anything else until they do.</p>
         </CardBody></Card>
       </div>
     </>

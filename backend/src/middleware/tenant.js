@@ -49,6 +49,9 @@ const bearer = (req) => {
  *   { userId, tenantId, sessionId, user, employee, principal, grants, ctx, access }
  * Also exposes req.tx(fn) = withTenant(tenantId, fn) for handlers.
  */
+/** Who the company's 'security.require_mfa' setting covers: 'everyone', or 'admins' (people who manage users or company settings). */
+export const mfaApplies = (policy, grants) => policy === 'everyone' || (policy === 'admins' && (grants.has('users:manage') || grants.has('settings:configure')));
+
 export async function authenticateTenant(req, _res, next) {
   try {
     const token = bearer(req);
@@ -62,16 +65,22 @@ export async function authenticateTenant(req, _res, next) {
     const access = evaluateAccess(ctx);
     if (access.state === 'BLOCKED') throw Forbidden('This workspace is not available', 'TENANT_BLOCKED', { reason: access.reason });
 
-    const { user, employee, grants } = await withTenant(tenantId, async (t) => {
+    const { user, employee, grants, mfaRequired } = await withTenant(tenantId, async (t) => {
       const u = await app.User.findByPk(claims.sub, { transaction: t });
       if (!u || u.status !== 'ACTIVE') return {};
       const e = u.employeeId ? await app.Employee.findByPk(u.employeeId, { transaction: t, attributes: ['id', 'branchId', 'departmentId', 'managerId'] }) : null;
-      return { user: u, employee: e, grants: await loadGrants(u.id, t) };
+      const g = await loadGrants(u.id, t);
+      const policy = (await app.TenantSetting.findOne({ where: { key: 'security.require_mfa' }, attributes: ['value'], transaction: t }))?.value ?? 'off';
+      return { user: u, employee: e, grants: g, mfaRequired: mfaApplies(policy, g) };
     });
     if (!user) throw Unauthorized('Account is disabled', 'ACCOUNT_DISABLED');
+    // Company policy: people it covers must turn on two-step verification before using anything but their account settings.
+    if (mfaRequired && !user.mfaEnabledAt && !req.originalUrl.startsWith('/api/v1/auth/')) {
+      throw Forbidden('Your company requires two-step verification. Set it up to continue.', 'MFA_SETUP_REQUIRED');
+    }
 
     req.auth = {
-      subjectType: 'TENANT', userId: user.id, tenantId, sessionId: claims.sid, user, employee, grants, ctx, access,
+      subjectType: 'TENANT', userId: user.id, tenantId, sessionId: claims.sid, user, employee, grants, ctx, access, mfaRequired,
       principal: { userId: user.id, employeeId: employee?.id ?? null, branchId: employee?.branchId ?? null, departmentId: employee?.departmentId ?? null },
     };
     req.tx = (fn) => withTenant(tenantId, fn);

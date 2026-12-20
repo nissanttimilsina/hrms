@@ -7,7 +7,7 @@ import { LayoutDashboard, Building2, Package, Receipt, Handshake, FileText, Life
 import { AuthProvider, useAuth } from './lib.jsx';
 import { Login, Dashboard, Tenants, TenantDetail, Plans } from './pages/Core.jsx';
 import { Requests } from './pages/Requests.jsx';
-import { Billing, Leads, LeadDetail, Cms, Support, TicketDetail, Settings, Staff, Audit } from './pages/Ops.jsx';
+import { Billing, Leads, LeadDetail, Cms, Support, TicketDetail, Settings, Staff, Audit, MySecurity } from './pages/Ops.jsx';
 import './styles.css';
 
 const NAV = [
@@ -42,11 +42,12 @@ function Shell() {
     <AppShell
       brand={<span className="text-sm font-semibold">Lishnu HRMS · Admin</span>}
       nav={[{ items }]} activeKey={active} scrollKey={loc.pathname} onNavigate={nav}
-      topbar={<div className="flex flex-1 items-center justify-end gap-3 text-sm"><span className="text-ink-500">{me.user.fullName} · {me.roles.join(', ')}</span><Button size="sm" variant="ghost" onClick={logout}>Sign out</Button></div>}
+      topbar={<div className="flex flex-1 items-center justify-end gap-3 text-sm"><button type="button" onClick={() => nav('/account/security')} className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-ink-500 hover:bg-subtle hover:text-ink-900" title="Account security">{me.user.fullName} · {me.roles.join(', ')}{!me.user.mfaEnabled && <span className="rounded-full bg-warning-50 px-2 py-0.5 text-xs font-medium text-warning-700">Two-step off</span>}</button><Button size="sm" variant="ghost" onClick={logout}>Sign out</Button></div>}
     >
       <div className="mx-auto max-w-7xl">
         <Routes>
           <Route path="/" element={can('tenants:view') ? <Dashboard /> : <Navigate to={home} replace />} />
+          <Route path="/account/security" element={<MySecurity />} />
           <Route path="/tenants" element={<Guard perm="tenants:view"><Tenants /></Guard>} />
           <Route path="/tenants/:id" element={<Guard perm="tenants:view"><TenantDetail /></Guard>} />
           <Route path="/requests" element={<Guard perm="subscriptions:view"><Requests /></Guard>} />

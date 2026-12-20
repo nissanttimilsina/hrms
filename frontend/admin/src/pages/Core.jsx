@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ResponsiveContainer, AreaChart, Area, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, PieChart, Pie, Cell, Legend } from 'recharts';
-import { Button, Card, CardBody, CardHeader, DataTable, Field, Input, Select, Skeleton, Stat, UsageMeter, ConfirmDialog, Checkbox, EmptyState } from '@hrms/shared-ui';
+import { Button, Card, CardBody, CardHeader, DataTable, Field, Input, Select, Skeleton, Stat, UsageMeter, ConfirmDialog, Checkbox, EmptyState, MfaCodeStep } from '@hrms/shared-ui';
 import { api, useAuth, useList, useAction, FormDialog, PageHeader, StatusBadge, Filters, KV, npr, dt } from '../lib.jsx';
 import { FeatureSwitches } from './Requests.jsx';
 
@@ -10,25 +10,37 @@ const BRAND = ['#2453d6', '#3a6ff2', '#7fa3f7', '#bfd5fe', '#0f8a4f', '#c2560c']
 
 // =========================================================================== login
 export function Login() {
-  const { login } = useAuth();
+  const { login, loginMfa } = useAuth();
   const [v, setV] = useState({ email: '', password: '' });
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const [mfaToken, setMfaToken] = useState(null);
   const submit = async (e) => {
     e.preventDefault(); setBusy(true); setErr('');
-    try { await login(v.email, v.password); } catch (x) { setErr(x.message); } finally { setBusy(false); }
+    try { const r = await login(v.email, v.password); if (r?.mfaToken) setMfaToken(r.mfaToken); } catch (x) { setErr(x.message); } finally { setBusy(false); }
+  };
+  const verify = async (code) => {
+    setBusy(true); setErr('');
+    try { await loginMfa({ mfaToken, code }); } catch (x) {
+      setErr(x.message);
+      if (x.code === 'MFA_CHALLENGE_EXPIRED' || x.code === 'MFA_TOO_MANY_ATTEMPTS') { setMfaToken(null); setV({ ...v, password: '' }); }
+    } finally { setBusy(false); }
   };
   return (
     <div className="grid min-h-dvh place-items-center bg-canvas p-4">
-      <form onSubmit={submit} className="w-full max-w-sm rounded-xl border border-line bg-white p-8 shadow-card">
+      <div className="w-full max-w-sm rounded-xl border border-line bg-white p-8 shadow-card">
         <p className="text-xs font-semibold uppercase tracking-wider text-brand-600">Lishnu Tech</p>
-        <h1 className="mt-1 text-xl font-semibold">Platform administration</h1>
-        <div className="mt-6 space-y-4">
-          <Field label="Email" required><Input type="email" autoComplete="username" value={v.email} onChange={(e) => setV({ ...v, email: e.target.value })} /></Field>
-          <Field label="Password" required error={err}><Input type="password" autoComplete="current-password" value={v.password} onChange={(e) => setV({ ...v, password: e.target.value })} /></Field>
-          <Button type="submit" className="w-full" loading={busy}>Sign in</Button>
+        <h1 className="mt-1 text-xl font-semibold">{mfaToken ? 'Two-step verification' : 'Platform administration'}</h1>
+        <div className="mt-6">
+          {mfaToken ? <MfaCodeStep onSubmit={verify} busy={busy} error={err} onCancel={() => { setMfaToken(null); setErr(''); setV({ ...v, password: '' }); }} /> : (
+            <form onSubmit={submit} className="space-y-4">
+              <Field label="Email" required><Input type="email" autoComplete="username" value={v.email} onChange={(e) => setV({ ...v, email: e.target.value })} /></Field>
+              <Field label="Password" required error={err}><Input type="password" autoComplete="current-password" value={v.password} onChange={(e) => setV({ ...v, password: e.target.value })} /></Field>
+              <Button type="submit" className="w-full" loading={busy}>Sign in</Button>
+            </form>
+          )}
         </div>
-      </form>
+      </div>
     </div>
   );
 }

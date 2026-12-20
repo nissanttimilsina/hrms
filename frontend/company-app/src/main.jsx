@@ -3,9 +3,9 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AppShell, ToastProvider, Skeleton, Button, SubscriptionBanner, BrandProvider } from '@hrms/shared-ui';
-import { LayoutDashboard, Users, Building2, Clock, CalendarDays, Wallet, Megaphone, ShieldCheck, CreditCard, LifeBuoy, Settings as Cog, Bell, UserRound, ScrollText, BarChart3, Fingerprint, ListTodo, FileText, ClipboardCheck, TrendingUp, FolderKanban, Gauge, Receipt, FileSignature, Landmark, Laptop, DoorOpen, Briefcase, GraduationCap, Target, ClipboardList, Heart, LineChart, Workflow, MessageCircleQuestion, CalendarClock, Sparkles, Plug, GitPullRequest, Sun } from 'lucide-react';
+import { LayoutDashboard, Users, Building2, Clock, CalendarDays, Wallet, Megaphone, ShieldCheck, CreditCard, LifeBuoy, Settings as Cog, Bell, UserRound, ScrollText, BarChart3, Fingerprint, ListTodo, FileText, ClipboardCheck, TrendingUp, FolderKanban, Gauge, Receipt, FileSignature, Landmark, Laptop, DoorOpen, Briefcase, GraduationCap, Target, ClipboardList, Heart, LineChart, Workflow, MessageCircleQuestion, CalendarClock, Sparkles, Plug, GitPullRequest, Sun, ShieldAlert } from 'lucide-react';
 import { AuthProvider, useAuth, api, dt } from './lib.jsx';
-import { Login, AcceptInvite, ForgotPassword, ResetPassword } from './pages/Auth.jsx';
+import { Login, AcceptInvite, ForgotPassword, ResetPassword, AccountSecurityPage, MfaSetupGate } from './pages/Auth.jsx';
 import { Dashboard } from './pages/Home.jsx';
 import { Employees, EmployeeProfile, Organization } from './pages/People.jsx';
 import { MyAttendance, AttendanceRegister, MyLeave, LeaveApprovals, LeaveSetup } from './pages/Time.jsx';
@@ -160,6 +160,7 @@ function Shell() {
     );
   }
   const { me } = a;
+  if (me.security?.mfaSetupRequired) return <MfaSetupGate />;
   const navItems = buildNav(a, { interviewer: (myInterviews.data?.length ?? 0) > 0 });
   const keys = navItems.flatMap((s) => s.items.map((i) => i.key));
   const active = keys.filter((k) => (k === '/' ? loc.pathname === '/' : loc.pathname === k || loc.pathname.startsWith(`${k}/`))).sort((x, y) => y.length - x.length)[0];
@@ -173,7 +174,8 @@ function Shell() {
         topbar={(
           <div className="flex flex-1 items-center justify-end gap-2">
             <Notifications />
-            <span className="hidden text-sm text-ink-500 sm:inline">{me.user.fullName}</span>
+            <button type="button" onClick={() => nav('/account/security')} title="Account security" className="hidden items-center gap-1.5 rounded-md px-2 py-1 text-sm text-ink-500 hover:bg-subtle hover:text-ink-900 sm:inline-flex">{me.user.fullName}{!me.user.mfaEnabled && <ShieldAlert className="size-4 text-warning-600" aria-label="Two-step verification is off" />}</button>
+            <Button size="sm" variant="ghost" className="sm:hidden" onClick={() => nav('/account/security')} aria-label="Account security"><ShieldCheck className="size-4" /></Button>
             <Button size="sm" variant="ghost" onClick={a.logout}>Sign out</Button>
           </div>
         )}
@@ -181,6 +183,7 @@ function Shell() {
         <div className="mx-auto max-w-7xl">
           <Routes>
             <Route path="/" element={<Dashboard />} />
+            <Route path="/account/security" element={<AccountSecurityPage />} />
             <Route path="/my-work/today" element={<Today />} />
             <Route path="/team-today" element={<Today />} />
             <Route path="/my-work/tasks" element={<Tasks mineOnly />} />
