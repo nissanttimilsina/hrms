@@ -322,6 +322,7 @@ export function defineModels(sequelize) {
     monthDay: I, monthCalendar: S, dueAfterDays: I, startsOn: DataTypes.DATEONLY, endsOn: DataTypes.DATEONLY, nextRunOn: DataTypes.DATEONLY, lastRunOn: DataTypes.DATEONLY,
     runs: I, active: B, createdBy: U, deletedAt: D,
   }, opts('task_recurrences'));
+  const AiManagerBrief = sequelize.define('AiManagerBrief', { id, tenantId, briefDate: DataTypes.DATEONLY, slot: S, createdBy: U, content: DataTypes.JSONB }, opts('ai_manager_briefs'));
   const TaskTimeEntry = sequelize.define('TaskTimeEntry', { id, tenantId, taskId: U, employeeId: U, startedAt: D, endedAt: D, minutes: I }, opts('task_time_entries'));
   const BIG = DataTypes.BIGINT;
   const GithubInstallation = sequelize.define('GithubInstallation', {
@@ -507,7 +508,7 @@ export function defineModels(sequelize) {
 
   return {
     GithubInstallation, GithubRepo, GithubItem, GithubEvent, GithubIdentity,
-    Project, Task, TaskActivity, TaskDependency, TaskChecklistItem, TaskTimeEntry, TaskRecurrence, WorkReport, WorkReportItem, ExpenseClaim, LetterRequest,
+    Project, Task, TaskActivity, TaskDependency, TaskChecklistItem, TaskTimeEntry, TaskRecurrence, AiManagerBrief, WorkReport, WorkReportItem, ExpenseClaim, LetterRequest,
     Asset, AssetEvent, ChecklistTemplate, Journey, JourneyTask, JobOpening, Candidate, CandidateEvent, Interview, InterviewFeedback,
     HrTicket, HrTicketMessage, TrainingCourse, TrainingSession, TrainingEnrollment, AppraisalCycle, Goal, Appraisal, AppraisalFeedback,
     Survey, SurveyParticipant, SurveyResponse, Kudos, HeadcountPlan, HeadcountPlanLine, WorkflowDefinition, WorkflowRequest, WorkflowRequestStep,

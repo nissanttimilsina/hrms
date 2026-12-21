@@ -140,6 +140,18 @@ tasksRouter.get('/summary', requirePermission('tasks:view'), validate({ query: z
       dueThisWeek: open.filter((r) => r.dueOn && r.dueOn >= td && r.dueOn <= addDays(td, 7)).length,
       urgent: open.filter((r) => r.priority === 'URGENT' || r.priority === 'HIGH').length,
       doneThisWeek,
+      // Who has open work (for the people filter): open, overdue and in-progress counts per person.
+      people: req.query.view === 'mine' ? [] : await (async () => {
+        const per = new Map();
+        for (const r of open) {
+          const x = per.get(r.assigneeId) ?? { open: 0, overdue: 0, inProgress: 0 };
+          x.open += 1; if (r.dueOn && r.dueOn < td) x.overdue += 1; if (r.status === 'IN_PROGRESS') x.inProgress += 1;
+          per.set(r.assigneeId, x);
+        }
+        if (!per.size) return [];
+        const emps = await app.Employee.findAll({ where: { id: [...per.keys()] }, attributes: ['id', 'firstName', 'lastName'], transaction: t });
+        return emps.map((e) => ({ id: e.id, name: name(e), ...per.get(e.id) })).sort((a, b) => b.open - a.open || a.name.localeCompare(b.name));
+      })(),
     };
   });
   return ok(res, out);

@@ -26,6 +26,7 @@ import { attendanceAlerts, clockOutReminders } from '../services/hr/attendance-a
 import { dailyPlans } from '../services/work-plan.js';
 import { managerSummaries } from '../services/work-summary.js';
 import { autoReviews } from '../services/ai/auto-review.js';
+import { aiManagerRuns } from '../services/ai/manager.js';
 import { aiReportReviews, reviewSubmittedReport } from '../services/ai/report-review.js';
 import { syncInstallation } from '../services/github/sync.js';
 import { workReminders, reportReminders } from '../services/work.service.js';
@@ -66,6 +67,7 @@ const subscriptionWorker = new Worker(QUEUES.SUBSCRIPTIONS, async (job) => {
   if (job.name === 'daily-task-plans') return dailyPlans();
   if (job.name === 'manager-summaries') return managerSummaries();
   if (job.name === 'auto-reviews') return autoReviews();
+  if (job.name === 'ai-manager') return aiManagerRuns();
   if (job.name === 'ai-report-reviews') return aiReportReviews();
   if (job.name === 'ai-report-review') return reviewSubmittedReport(job.data);
   if (job.name === 'github-sync') return syncInstallation(job.data.tenantId, job.data.installationId);
@@ -113,6 +115,8 @@ await subsQ.upsertJobScheduler('clock-out-reminders', { every: 5 * 60_000 }, { n
 await subsQ.upsertJobScheduler('daily-task-plans', { every: 5 * 60_000 }, { name: 'daily-task-plans' });
 await subsQ.upsertJobScheduler('manager-summaries', { every: 5 * 60_000 }, { name: 'manager-summaries' });
 await subsQ.upsertJobScheduler('auto-reviews', { every: 5 * 60_000 }, { name: 'auto-reviews' });
+// AI manager: around 09:00 and 14:00 company time on working days (companies that turned it on).
+await subsQ.upsertJobScheduler('ai-manager', { every: 5 * 60_000 }, { name: 'ai-manager' });
 await subsQ.upsertJobScheduler('ai-report-reviews', { every: 2 * 60_000 }, { name: 'ai-report-reviews' });
 await subsQ.upsertJobScheduler('device-retention', { pattern: '40 3 * * *', tz: 'Asia/Kathmandu' }, { name: 'device-retention' });
 logger.info('worker started');
