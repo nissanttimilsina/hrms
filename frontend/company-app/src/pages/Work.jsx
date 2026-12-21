@@ -418,7 +418,7 @@ export function TaskDetail() {
                   return (
                     <li key={x.id} className="relative">
                       <span className={cn('absolute -left-[33px] grid size-6 place-items-center rounded-full border-2 border-white', x.kind === 'COMMENT' ? 'bg-brand-100 text-brand-700' : x.kind === 'REPORT' ? 'bg-success-50 text-success-700' : 'bg-subtle text-ink-500')}><Ico className="size-3" /></span>
-                      <p className="text-sm text-ink-700"><span className="font-medium text-ink-900">{x.author?.name ?? (x.body?.startsWith('AI review') ? 'AI reviewer' : x.kind === 'GITHUB' || x.body?.startsWith('By GitHub') ? 'GitHub' : 'System')}</span> {activityText(x)} <span className="text-xs text-ink-400">· {dt(x.at, true)}</span></p>
+                      <p className="text-sm text-ink-700"><span className="font-medium text-ink-900">{x.author?.name ?? (x.to?.by === 'AI manager' ? 'AI manager' : x.body?.startsWith('AI review') ? 'AI reviewer' : x.kind === 'GITHUB' || x.body?.startsWith('By GitHub') ? 'GitHub' : 'System')}</span> {activityText(x)} <span className="text-xs text-ink-400">· {dt(x.at, true)}</span></p>
                       {x.body && !['EDITED', 'ATTACHMENT'].includes(x.kind) && <p className={cn('mt-1.5 whitespace-pre-wrap text-sm', x.kind === 'COMMENT' ? 'rounded-lg bg-canvas px-3 py-2 text-ink-900' : 'text-ink-500')}>{x.body}</p>}
                     </li>
                   );

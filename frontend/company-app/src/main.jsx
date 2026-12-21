@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AppShell, ToastProvider, Skeleton, Button, SubscriptionBanner, BrandProvider } from '@hrms/shared-ui';
-import { LayoutDashboard, Users, Building2, Clock, CalendarDays, Wallet, Megaphone, ShieldCheck, CreditCard, LifeBuoy, Settings as Cog, Bell, UserRound, ScrollText, BarChart3, Fingerprint, ListTodo, FileText, ClipboardCheck, TrendingUp, FolderKanban, Gauge, Receipt, FileSignature, Landmark, Laptop, DoorOpen, Briefcase, GraduationCap, Target, ClipboardList, Heart, LineChart, Workflow, MessageCircleQuestion, CalendarClock, Sparkles, Plug, GitPullRequest, Sun, ShieldAlert } from 'lucide-react';
+import { LayoutDashboard, Users, Building2, Clock, CalendarDays, Wallet, Megaphone, ShieldCheck, CreditCard, LifeBuoy, Settings as Cog, Bell, UserRound, ScrollText, BarChart3, Fingerprint, ListTodo, FileText, ClipboardCheck, TrendingUp, FolderKanban, Gauge, Receipt, FileSignature, Landmark, Laptop, DoorOpen, Briefcase, GraduationCap, Target, ClipboardList, Heart, LineChart, Workflow, MessageCircleQuestion, CalendarClock, Sparkles, Plug, GitPullRequest, Sun, ShieldAlert, Bot } from 'lucide-react';
 import { AuthProvider, useAuth, api, dt } from './lib.jsx';
 import { Login, AcceptInvite, ForgotPassword, ResetPassword, AccountSecurityPage, MfaSetupGate } from './pages/Auth.jsx';
 import { Dashboard } from './pages/Home.jsx';
@@ -28,6 +28,7 @@ import { Tasks, TaskDetail, DailyReport, WorkReports, WorkReportDetail, Performa
 import { RecurringTasks } from './pages/TaskPlanning.jsx';
 import { Assistant } from './pages/Assistant.jsx';
 import { Today } from './pages/Today.jsx';
+import { AiManager } from './pages/AiManager.jsx';
 import { ProjectProgress } from './pages/TeamSummary.jsx';
 import { ProjectAiDetails } from './pages/TaskExtras.jsx';
 import { Integrations, ProjectGithub, EngineeringActivity } from './pages/Github.jsx';
@@ -70,6 +71,7 @@ function buildNav(a, opts = {}) {
     f('tasks') && { label: 'Work', items: [
       (wide('tasks:view') || (!me && can('tasks:view'))) && { key: '/tasks', label: 'Tasks', icon: I(ListTodo) },
       wide('tasks:view') && can('tasks:create') && { key: '/team-today', label: 'Team today', icon: I(Sun) },
+      a.scopeOf('tasks:view').includes('COMPANY') && can('projects:create') && { key: '/ai-manager', label: 'AI manager', icon: I(Bot) },
       wide('work_reports:view') && { key: '/work-reports', label: 'Work reports', icon: I(ClipboardCheck) },
       wide('work_reports:view') && { key: '/performance', label: 'Performance', icon: I(TrendingUp) },
       can('projects:view') && (wide('tasks:view') || can('projects:create')) && { key: '/projects', label: 'Projects', icon: I(FolderKanban) },
@@ -189,6 +191,7 @@ function Shell() {
             <Route path="/account/security" element={<AccountSecurityPage />} />
             <Route path="/my-work/today" element={<Today />} />
             <Route path="/team-today" element={<Today />} />
+            <Route path="/ai-manager" element={<AiManager />} />
             <Route path="/my-work/tasks" element={<Tasks mineOnly />} />
             <Route path="/my-work/report" element={<DailyReport />} />
             <Route path="/my-work/performance" element={<EmployeePerformance self />} />

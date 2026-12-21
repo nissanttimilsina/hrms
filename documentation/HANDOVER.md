@@ -500,6 +500,15 @@ The owner asked to "complete all the roadmap things" from the website, in this o
 - **Work reports**: the AI review card shows a clear On / Off / Not set up badge and no dead button when the server has no AI key (it can still be turned off if it was on). Date range inputs have labels and no longer cut off the BS date.
 - **Shared** (`app-kit.jsx`): `StatusBadge` shows sentence case ("In progress", not "IN_PROGRESS"); `Filters` sit in a two-column grid on phones.
 
+## 12h. AI manager (migration 023)
+- **What:** `services/ai/manager.js`, routes `modules/work/ai-manager.routes.js` at `/ai-manager`, page `company-app/src/pages/AiManager.jsx` (menu Work → AI manager, for people with company-wide `tasks:view` and `projects:create`). Needs the AI key and the `ai_assistant` feature.
+- **Mode** (tenant setting `work.ai_manager`, changed by `settings:configure`): `OFF` (default), `SUGGEST`, `AUTO` (autopilot). Worker job `ai-manager` runs around 09:00 and 14:00 company time on working days (slots MORNING/AFTERNOON, once each); "Review the team now" runs it by hand (once a minute at most).
+- **What it reads:** every open task (status, progress, due, estimate, blocked reason, dependencies, days since change), each person's load, day type, last working day's finished tasks, daily report and GitHub activity, and project health.
+- **What it may do:** `reassign` (only To do at 0%, to someone at work today), `due` (later only, today to +30 days), `priority`, `nudge` (comment + notification). Max 8 per run, each task at most once a day (also after an undo). Everything is checked in `checkActions` against real data, logged on the task as "AI manager" (`toValue.by`), notified and audited (`task.ai_*`). Never deletes, cancels or closes. Briefs stored in `ai_manager_briefs`; each change has Undo (if nobody changed that field since); suggestions have Apply/Dismiss.
+- **Planner:** `POST /ai-manager/plan {projectId, goal}` – the AI writes 3–25 tasks with details, "Done when", estimate, assignee (within the manager's `tasks:create` scope), dates (never in the past) and dependencies, and they are created at once.
+- **Assistant tools added:** `get_team_today`, `list_projects`, `get_ai_manager_brief`.
+- Tests: `tests/ai-manager.test.js` (7, fake AI).
+
 ## 13. Integrations
 
 - **Email:**

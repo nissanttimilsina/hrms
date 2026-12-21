@@ -17,6 +17,7 @@ import { payrollRouter } from '../modules/payroll/payroll.routes.js';
 import { reportsRouter } from '../modules/reports/reports.routes.js';
 import { devicesRouter } from '../modules/devices/devices.routes.js';
 import { tasksRouter, projectsRouter, workReportsRouter, performanceRouter } from '../modules/work/work.routes.js';
+import { aiManagerRouter } from '../modules/work/ai-manager.routes.js';
 import { expensesRouter } from '../modules/expenses/expenses.routes.js';
 import { lettersRouter, letterVerifyRouter } from '../modules/letters/letters.routes.js';
 import { assetsRouter } from '../modules/assets/assets.routes.js';
@@ -78,6 +79,7 @@ export function apiRouter() {
   tenant.use('/projects', projectsRouter);
   tenant.use('/work-reports', workReportsRouter);
   tenant.use('/performance', performanceRouter);
+  tenant.use('/ai-manager', aiManagerRouter);
   tenant.use('/expenses', expensesRouter);
   tenant.use('/letters', lettersRouter);
   tenant.use('/assets', assetsRouter);
