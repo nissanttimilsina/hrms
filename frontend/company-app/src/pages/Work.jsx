@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ResponsiveContainer, ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, CartesianGrid, Legend } from 'recharts';
 import {
-  AlertTriangle, ArrowLeft, Calendar, CalendarDays, Repeat, Sparkles, CheckCircle2, CircleDot, Clock3, Flag, FolderKanban, GitPullRequest, LayoutGrid, List, MessageSquare, Plus, Send, Star, Trash2, X, Download,
+  AlertTriangle, ArrowLeft, Calendar, CalendarDays, Repeat, Sparkles, CheckCircle2, CircleDot, Clock3, Flag, FolderKanban, GitPullRequest, LayoutGrid, List, MessageSquare, Plus, Search, Send, Star, Trash2, X, Download,
 } from 'lucide-react';
 import { Button, Card, CardBody, CardHeader, DataTable, Skeleton, EmptyState, Field, Input, Select, Textarea, Badge, Checkbox, Dialog, ConfirmDialog, useToast, cn } from '@hrms/shared-ui';
 import { api, useAuth, useList, useAction, FormDialog, PageHeader, dt, hours, timeOf, todayKtm, addDays } from '../lib.jsx';
@@ -160,6 +160,51 @@ export function TaskDialog({ open, onClose, task, defaultAssignee, onSaved }) {
 // =========================================================================== tasks: list + board
 const VIEWS = [['mine', 'My tasks'], ['team', 'Team'], ['created', 'Assigned by me'], ['all', 'All']];
 
+const STATUS_TABS = [['open', 'Open'], ['TODO', 'To do'], ['IN_PROGRESS', 'In progress'], ['BLOCKED', 'Blocked'], ['IN_REVIEW', 'In review'], ['DONE', 'Done'], ['', 'All']];
+const DUE_OPTIONS = [{ value: 'overdue', label: 'Overdue' }, { value: 'today', label: 'Due today' }, { value: 'week', label: 'Next 7 days' }, { value: 'none', label: 'No due date' }];
+
+/** Everyone with open work, as chips: click one to see only their tasks. */
+function PeopleStrip({ people, value, onChange }) {
+  if (!people?.length) return null;
+  const chip = (active) => cn('flex shrink-0 items-center gap-2 rounded-full border py-1 pl-1 pr-3 text-sm transition', active ? 'border-brand-600 bg-brand-50 text-brand-800' : 'border-line bg-white text-ink-700 hover:border-brand-500');
+  return (
+    <div className="-mx-4 mb-3 flex gap-2 overflow-x-auto px-4 pb-1 md:mx-0 md:flex-wrap md:overflow-visible md:px-0" role="group" aria-label="Filter by person">
+      <button type="button" onClick={() => onChange(undefined)} aria-pressed={!value} className={cn(chip(!value), 'pl-3')}>Everyone</button>
+      {people.map((p) => (
+        <button key={p.id} type="button" onClick={() => onChange(value === p.id ? undefined : p.id)} aria-pressed={value === p.id} className={chip(value === p.id)} title={`${p.name}: ${p.open} open${p.overdue ? `, ${p.overdue} overdue` : ''}`}>
+          <Avatar name={p.name} className="size-6 text-[10px]" />
+          <span className="whitespace-nowrap">{p.name.split(' ')[0]}</span>
+          <span className="rounded-full bg-subtle px-1.5 text-xs tabular-nums text-ink-600">{p.open}</span>
+          {p.overdue > 0 && <span className="rounded-full bg-danger-50 px-1.5 text-xs tabular-nums text-danger-700">{p.overdue} late</span>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** One task as a card (phone list and boards). */
+function TaskCard({ t, onOpen, showAssignee, showStatus, dragProps, dim }) {
+  const done = t.status === 'DONE';
+  return (
+    <button type="button" onClick={() => onOpen(t)} {...dragProps}
+      className={cn('group w-full min-w-0 rounded-lg border bg-white p-3 text-left shadow-card transition hover:-translate-y-px hover:border-brand-500 hover:shadow-md',
+        t.overdue ? 'border-danger-600/30' : 'border-line', dim && 'opacity-50')}>
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="shrink-0 rounded bg-subtle px-1.5 py-px font-mono text-[11px] font-medium text-ink-600">{t.key}</span>
+        {showStatus && <StatusPill value={t.status} />}
+        <span className="ml-auto shrink-0"><PriorityFlag value={t.priority} withLabel={false} /></span>
+      </div>
+      <p className={cn('mt-1.5 line-clamp-2 break-words text-sm font-medium', done ? 'text-ink-500' : 'text-ink-900 group-hover:text-brand-700')} title={t.title}>{t.title}</p>
+      {t.project && <p className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-ink-500"><span className="size-1.5 shrink-0 rounded-full" style={{ background: t.project.color }} /><span className="truncate">{t.project.name}</span></p>}
+      {t.progress > 0 && !done && <div className="mt-2.5 flex items-center gap-2"><ProgressBar value={t.progress} className="flex-1" /><span className="text-[11px] tabular-nums text-ink-500">{t.progress}%</span></div>}
+      <div className="mt-2.5 flex min-w-0 items-center justify-between gap-2">
+        <span className="min-w-0">{done ? <span className="inline-flex items-center gap-1 text-xs text-success-700"><CheckCircle2 className="size-3.5" />Done</span> : <DueLabel task={t} short />}</span>
+        {showAssignee && <span className="flex min-w-0 shrink items-center gap-1.5 text-xs text-ink-500" title={t.assignee.name}><span className="hidden truncate sm:inline md:hidden xl:inline">{t.assignee.name?.split(' ')[0]}</span><Avatar name={t.assignee.name} className="size-6 text-[10px]" /></span>}
+      </div>
+    </button>
+  );
+}
+
 export function Tasks({ mineOnly }) {
   const a = useAuth();
   const [sp, setSp] = useSearchParams();
@@ -167,34 +212,41 @@ export function Tasks({ mineOnly }) {
   const views = VIEWS.filter(([k]) => (k === 'mine' ? !!a.employeeId : wideView || k === 'created'));
   const view = mineOnly ? 'mine' : sp.get('view') ?? (wideView ? (a.employeeId ? 'team' : 'all') : 'mine');
   const [mode, setMode] = useState(() => { try { return localStorage.getItem('tasks.mode') ?? 'list'; } catch { return 'list'; } });
+  const [group, setGroup] = useState(() => { try { return localStorage.getItem('tasks.group') ?? 'status'; } catch { return 'status'; } });
   const [creating, setCreating] = useState(sp.get('new') === '1');
   // The board shows every status, so it loads all tasks (not just open ones) in one page.
   const list = useList('/tasks', { view, sort: view === 'mine' ? 'order' : 'dueOn', order: 'asc', ...(mode === 'board' ? { status: undefined, pageSize: 200 } : { status: 'open', pageSize: 50 }), ...(sp.get('projectId') && { projectId: sp.get('projectId') }) }, { refetchInterval: 30_000 }); // status moves from GitHub appear without reloading
-  useEffect(() => { list.set({ view }); }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { list.set({ view, assigneeId: undefined }); }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
   const { data: sum } = useQuery({ queryKey: ['tasks-summary', view], queryFn: () => api.get(`/tasks/summary?view=${view === 'created' ? 'all' : view}`) });
   const { data: projects = [] } = useProjects();
   const switchMode = (m) => { setMode(m); try { localStorage.setItem('tasks.mode', m); } catch { /* private mode */ } if (m === 'board') list.set({ status: undefined, pageSize: 200 }); else list.set({ status: 'open', pageSize: 50 }); };
+  const switchGroup = (g) => { setGroup(g); try { localStorage.setItem('tasks.group', g); } catch { /* private mode */ } };
   const nav = useNavigate();
   const qc = useQueryClient();
   const toast = useToast();
-  const move = async (task, status) => {
-    if (task.status === status) return;
+  // Move a card at once; the server call runs behind it and is undone if it fails.
+  const optimistic = async (task, patch, failText) => {
+    const key = ['/tasks'];
+    await qc.cancelQueries({ queryKey: key });
+    const before = qc.getQueriesData({ queryKey: key });
+    qc.setQueriesData({ queryKey: key }, (d) => (d?.data ? { ...d, data: d.data.map((k) => (k.id === task.id ? { ...k, ...patch.local } : k)) } : d));
     try {
-      if (status === 'BLOCKED') { toast.info('Say what is blocking it'); nav(`/tasks/${task.id}`); return; }
-      // Move the card at once; the server call runs behind it and is undone if it fails.
-      const key = ['/tasks'];
-      await qc.cancelQueries({ queryKey: key });
-      const before = qc.getQueriesData({ queryKey: key });
-      qc.setQueriesData({ queryKey: key }, (d) => (d?.data ? { ...d, data: d.data.map((k) => (k.id === task.id ? { ...k, status } : k)) } : d));
-      try {
-        await api.patch(`/tasks/${task.id}`, { status });
-      } catch (e) {
-        before.forEach(([k, d]) => qc.setQueryData(k, d));
-        throw e;
-      } finally {
-        qc.invalidateQueries({ queryKey: key }); qc.invalidateQueries({ queryKey: ['tasks-summary'] });
-      }
-    } catch (e) { toast.error('Could not move the task', e.message); }
+      await api.patch(`/tasks/${task.id}`, patch.body);
+    } catch (e) {
+      before.forEach(([k, d]) => qc.setQueryData(k, d));
+      toast.error(failText, e.message);
+    } finally {
+      qc.invalidateQueries({ queryKey: key }); qc.invalidateQueries({ queryKey: ['tasks-summary'] });
+    }
+  };
+  const move = (task, status) => {
+    if (task.status === status) return;
+    if (status === 'BLOCKED') { toast.info('Say what is blocking it'); nav(`/tasks/${task.id}`); return; }
+    optimistic(task, { body: { status }, local: { status } }, 'Could not move the task');
+  };
+  const reassign = (task, person) => {
+    if (task.assignee.id === person.id) return;
+    optimistic(task, { body: { assigneeId: person.id }, local: { assignee: { id: person.id, name: person.name } } }, 'Could not reassign the task');
   };
   const chips = sum ? [
     ['Overdue', sum.overdue, { due: 'overdue', status: 'open' }, 'text-danger-600'],
@@ -204,6 +256,19 @@ export function Tasks({ mineOnly }) {
     ['In review', sum.byStatus.IN_REVIEW, { status: 'IN_REVIEW', due: undefined }],
     ['Done this week', sum.doneThisWeek, { status: 'DONE', due: undefined }, 'text-success-700'],
   ] : [];
+  const P = list.params;
+  const people = sum?.people ?? [];
+  const personName = people.find((p) => p.id === P.assigneeId)?.name;
+  const active = [
+    P.search && ['search', `“${P.search}”`],
+    P.assigneeId && ['assigneeId', personName ?? 'One person'],
+    P.priority && ['priority', `${PRIORITY[P.priority]?.label} priority`],
+    P.due && ['due', DUE_OPTIONS.find((d) => d.value === P.due)?.label],
+    P.projectId && ['projectId', projects.find((p) => p.id === P.projectId)?.name ?? 'Project'],
+  ].filter(Boolean);
+  const [searchKey, setSearchKey] = useState(0); // remount the search box when filters are cleared
+  const clearAll = () => { list.set({ search: undefined, assigneeId: undefined, priority: undefined, due: undefined, projectId: undefined }); setSearchKey((n) => n + 1); };
+  const showPeople = view !== 'mine' && people.length > 1;
   return (
     <>
       <PageHeader title={mineOnly ? 'My tasks' : 'Tasks'} description={mineOnly ? 'Everything assigned to you. Update progress here or in your daily report.' : 'Assign work, follow progress and see what is late.'}
@@ -224,37 +289,78 @@ export function Tasks({ mineOnly }) {
       {sum && (
         <div className="mb-4 grid grid-cols-3 gap-2 lg:grid-cols-6">
           {chips.map(([l, n, f, cls]) => (
-            <button key={l} type="button" onClick={() => { if (mode === 'board') switchMode('list'); list.set(f); }} className={cn('rounded-lg border bg-white px-3 py-2.5 text-left shadow-card transition-colors hover:border-brand-500', n > 0 && cls === 'text-danger-600' ? 'border-danger-600/25' : 'border-line')}>
-              <p className={cn('text-xl font-semibold tabular-nums', n > 0 && cls ? cls : 'text-ink-900')}>{n}</p><p className="text-xs text-ink-500">{l}</p>
+            <button key={l} type="button" onClick={() => { if (mode !== 'list') switchMode('list'); list.set(f); }} className={cn('rounded-lg border bg-white px-3 py-2.5 text-left shadow-card transition-colors hover:border-brand-500', n > 0 && cls === 'text-danger-600' ? 'border-danger-600/25' : 'border-line')}>
+              <p className={cn('text-xl font-semibold tabular-nums', n > 0 && cls ? cls : 'text-ink-900')}>{n}</p><p className="truncate text-xs text-ink-500">{l}</p>
             </button>
           ))}
         </div>
       )}
-      <div className={cn('mb-4 flex flex-wrap gap-2', mode === 'calendar' && 'hidden')}>
-        <Input placeholder="Search title or MJ-12…" className="max-w-xs" defaultValue={list.params.search ?? ''} onChange={(e) => list.set({ search: e.target.value || undefined })} aria-label="Search tasks" />
-        {mode === 'list' && <div className="w-40"><Select aria-label="Status" value={list.params.status ?? ''} onChange={(e) => list.set({ status: e.target.value || undefined })} placeholder="Any status" options={[{ value: 'open', label: 'Open' }, ...Object.entries(STATUS).map(([value, s]) => ({ value, label: s.label }))]} /></div>}
-        <div className="w-36"><Select aria-label="Priority" value={list.params.priority ?? ''} onChange={(e) => list.set({ priority: e.target.value || undefined })} placeholder="Any priority" options={Object.entries(PRIORITY).map(([value, p]) => ({ value, label: p.label }))} /></div>
-        <div className="w-40"><Select aria-label="Due" value={list.params.due ?? ''} onChange={(e) => list.set({ due: e.target.value || undefined })} placeholder="Any due date" options={[{ value: 'overdue', label: 'Overdue' }, { value: 'today', label: 'Due today' }, { value: 'week', label: 'Next 7 days' }, { value: 'none', label: 'No due date' }]} /></div>
-        {projects.length > 0 && <div className="w-44"><Select aria-label="Project" value={list.params.projectId ?? ''} onChange={(e) => list.set({ projectId: e.target.value || undefined })} placeholder="All projects" options={projects.map((p) => ({ value: p.id, label: p.name }))} /></div>}
-      </div>
+      {mode !== 'calendar' && (
+        <div className="mb-3 rounded-xl border border-line bg-white p-3 shadow-card">
+          <div className="grid grid-cols-2 gap-2 [&>*]:min-w-0 md:flex md:flex-wrap md:items-center">
+            <div className="relative col-span-2 md:w-72">
+              <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-400" />
+              <Input key={searchKey} placeholder="Search title or key (MJ-12)" className="pl-9" defaultValue={P.search ?? ''} onChange={(e) => list.set({ search: e.target.value || undefined })} aria-label="Search tasks" />
+            </div>
+            {view !== 'mine' && people.length > 0 && <Select className="md:w-44" aria-label="Person" value={P.assigneeId ?? ''} onChange={(e) => list.set({ assigneeId: e.target.value || undefined })} placeholder="Everyone" options={people.map((p) => ({ value: p.id, label: p.name }))} />}
+            {projects.length > 0 && <Select className="md:w-44" aria-label="Project" value={P.projectId ?? ''} onChange={(e) => list.set({ projectId: e.target.value || undefined })} placeholder="All projects" options={projects.map((p) => ({ value: p.id, label: p.name }))} />}
+            <Select className="md:w-36" aria-label="Priority" value={P.priority ?? ''} onChange={(e) => list.set({ priority: e.target.value || undefined })} placeholder="Any priority" options={Object.entries(PRIORITY).map(([value, p]) => ({ value, label: p.label }))} />
+            <Select className="md:w-40" aria-label="Due" value={P.due ?? ''} onChange={(e) => list.set({ due: e.target.value || undefined })} placeholder="Any due date" options={DUE_OPTIONS} />
+            {mode === 'board' && view !== 'mine' && (
+              <div className="col-span-2 flex rounded-lg border border-line bg-canvas p-0.5 md:ml-auto" role="group" aria-label="Group the board">
+                {[['status', 'By status'], ['person', 'By person']].map(([g, l]) => <button key={g} type="button" aria-pressed={group === g} onClick={() => switchGroup(g)} className={cn('flex-1 whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium', group === g ? 'bg-white text-ink-900 shadow-card' : 'text-ink-500 hover:text-ink-900')}>{l}</button>)}
+              </div>
+            )}
+          </div>
+          {mode === 'list' && (
+            <div className="-mx-3 mt-3 flex gap-1 overflow-x-auto border-t border-line px-3 pt-3" role="tablist" aria-label="Status">
+              {STATUS_TABS.map(([k, l]) => {
+                const on = (P.status ?? '') === k;
+                const n = !sum ? null : k === 'open' ? sum.open : k ? sum.byStatus[k] : null;
+                return <button key={k || 'all'} type="button" role="tab" aria-selected={on} onClick={() => list.set({ status: k || undefined })} className={cn('flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-sm font-medium transition', on ? 'bg-ink-900 text-white' : 'text-ink-600 hover:bg-subtle')}>{l}{n != null && <span className={cn('rounded-full px-1.5 text-xs tabular-nums', on ? 'bg-white/20' : 'bg-subtle text-ink-500')}>{n}</span>}</button>;
+              })}
+            </div>
+          )}
+          {active.length > 0 && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
+              {active.map(([k, l]) => <button key={k} type="button" onClick={() => { list.set({ [k]: undefined }); if (k === 'search') setSearchKey((n) => n + 1); }} className="inline-flex max-w-full items-center gap-1 rounded-full bg-brand-50 py-0.5 pl-2.5 pr-1.5 text-xs font-medium text-brand-700 hover:bg-brand-100"><span className="truncate">{l}</span><X className="size-3.5 shrink-0" /></button>)}
+              <button type="button" onClick={clearAll} className="text-xs font-medium text-ink-500 hover:text-ink-900">Clear all</button>
+              <span className="ml-auto text-xs text-ink-500">{list.meta?.total ?? list.rows.length} task{(list.meta?.total ?? list.rows.length) === 1 ? '' : 's'}</span>
+            </div>
+          )}
+        </div>
+      )}
+      {mode !== 'calendar' && showPeople && <PeopleStrip people={people} value={P.assigneeId} onChange={(id) => list.set({ assigneeId: id })} />}
       {mode === 'calendar' ? (
-        <TaskCalendar view={view} projectId={list.params.projectId} />
+        <TaskCalendar view={view} projectId={P.projectId} />
       ) : mode === 'list' ? (
-        <DataTable loading={list.loading} rows={list.rows} meta={list.meta} onPage={list.page} sort={list.params.sort} order={list.params.order} onSort={(sort, order) => list.set({ sort, order })}
-          onRowClick={(r) => nav(`/tasks/${r.id}`)}
-          empty={<EmptyState icon={<CheckCircle2 className="size-5" />} title={list.params.status === 'open' ? 'Nothing open here' : 'No tasks match'} description={a.can('tasks:create') ? 'Create a task and assign it to someone.' : 'Tasks assigned to you will appear here.'} action={a.can('tasks:create') && <Button size="sm" onClick={() => setCreating(true)}><Plus className="size-4" />New task</Button>} />}
-          columns={[
-            { key: 'order', header: 'Task', sortable: true, render: (r) => (
-              <div className="min-w-56">
-                <p className="font-medium text-ink-900"><span className="mr-1.5 text-xs font-normal text-ink-400">{r.key}</span>{r.title}</p>
-                {r.project && <p className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-500"><span className="size-2 rounded-full" style={{ background: r.project.color }} />{r.project.name}</p>}
-              </div>) },
-            view !== 'mine' && { key: 'assignee', header: 'Assignee', render: (r) => <span className="flex items-center gap-2 whitespace-nowrap"><Avatar name={r.assignee.name} />{r.assignee.name}</span> },
-            { key: 'priority', header: 'Priority', sortable: true, render: (r) => <PriorityFlag value={r.priority} /> },
-            { key: 'status', header: 'Status', render: (r) => <StatusPill value={r.status} /> },
-            { key: 'progress', header: 'Progress', sortable: true, width: 140, render: (r) => <div className="flex items-center gap-2"><ProgressBar value={r.progress} className="w-20" /><span className="text-xs tabular-nums text-ink-500">{r.progress}%</span></div> },
-            { key: 'dueOn', header: 'Due', sortable: true, render: (r) => <DueLabel task={r} /> },
-          ].filter(Boolean)} />
+        <>
+          <div className="hidden md:block">
+            <DataTable loading={list.loading} rows={list.rows} meta={list.meta} onPage={list.page} sort={P.sort} order={P.order} onSort={(sort, order) => list.set({ sort, order })}
+              onRowClick={(r) => nav(`/tasks/${r.id}`)}
+              empty={<EmptyState icon={<CheckCircle2 className="size-5" />} title={P.status === 'open' ? 'Nothing open here' : 'No tasks match'} description={active.length ? 'Try removing a filter.' : a.can('tasks:create') ? 'Create a task and assign it to someone.' : 'Tasks assigned to you will appear here.'} action={active.length ? <Button size="sm" variant="secondary" onClick={clearAll}>Clear filters</Button> : a.can('tasks:create') && <Button size="sm" onClick={() => setCreating(true)}><Plus className="size-4" />New task</Button>} />}
+              columns={[
+                { key: 'order', header: 'Task', sortable: true, render: (r) => (
+                  <div className="min-w-0 max-w-md">
+                    <p className="flex min-w-0 items-center gap-2"><span className="shrink-0 rounded bg-subtle px-1.5 py-px font-mono text-[11px] font-medium text-ink-600">{r.key}</span><span className="truncate font-medium text-ink-900" title={r.title}>{r.title}</span></p>
+                    {r.project && <p className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-ink-500"><span className="size-2 shrink-0 rounded-full" style={{ background: r.project.color }} /><span className="truncate">{r.project.name}</span></p>}
+                  </div>) },
+                view !== 'mine' && { key: 'assignee', header: 'Assignee', render: (r) => <span className="flex min-w-0 max-w-[11rem] items-center gap-2"><Avatar name={r.assignee.name} /><span className="truncate">{r.assignee.name}</span></span> },
+                { key: 'status', header: 'Status', render: (r) => <StatusPill value={r.status} /> },
+                { key: 'priority', header: 'Priority', sortable: true, render: (r) => <PriorityFlag value={r.priority} /> },
+                { key: 'progress', header: 'Progress', sortable: true, width: 130, render: (r) => <div className="flex items-center gap-2"><ProgressBar value={r.progress} className="w-16" /><span className="w-8 text-xs tabular-nums text-ink-500">{r.progress}%</span></div> },
+                { key: 'dueOn', header: 'Due', sortable: true, render: (r) => <DueLabel task={r} short /> },
+              ].filter(Boolean)} />
+          </div>
+          <div className="space-y-2 md:hidden">
+            {list.loading ? <Skeleton className="h-64" /> : !list.rows.length ? (
+              <Card><EmptyState icon={<CheckCircle2 className="size-5" />} title={P.status === 'open' ? 'Nothing open here' : 'No tasks match'} description={active.length ? 'Try removing a filter.' : 'Nothing to show.'} action={active.length ? <Button size="sm" variant="secondary" onClick={clearAll}>Clear filters</Button> : null} /></Card>
+            ) : list.rows.map((t) => <TaskCard key={t.id} t={t} onOpen={(x) => nav(`/tasks/${x.id}`)} showAssignee={view !== 'mine'} showStatus />)}
+            {list.meta?.totalPages > 1 && <div className="flex items-center justify-between pt-2"><Button size="sm" variant="secondary" disabled={P.page <= 1} onClick={() => list.page(P.page - 1)}>Previous</Button><span className="text-xs text-ink-500">Page {P.page} of {list.meta.totalPages}</span><Button size="sm" variant="secondary" disabled={P.page >= list.meta.totalPages} onClick={() => list.page(P.page + 1)}>Next</Button></div>}
+          </div>
+        </>
+      ) : group === 'person' && view !== 'mine' ? (
+        <PersonBoard tasks={list.rows} loading={list.loading} people={people} onOpen={(t) => nav(`/tasks/${t.id}`)} onReassign={a.can('tasks:edit') ? reassign : null} />
       ) : (
         <Board tasks={list.rows} loading={list.loading} onOpen={(t) => nav(`/tasks/${t.id}`)} onMove={move} showAssignee={view !== 'mine'} />
       )}
@@ -264,6 +370,7 @@ export function Tasks({ mineOnly }) {
 }
 
 const COLUMN_TOP = { TODO: 'border-t-ink-400', IN_PROGRESS: 'border-t-brand-600', BLOCKED: 'border-t-danger-600', IN_REVIEW: 'border-t-warning-600', DONE: 'border-t-success-600' };
+const columnCls = (over) => cn('flex min-h-64 w-[82vw] max-w-sm shrink-0 snap-start flex-col rounded-xl border border-t-[3px] bg-canvas p-2 transition-colors', over ? 'border-brand-500 bg-brand-50/50' : 'border-line');
 
 function Board({ tasks, loading, onOpen, onMove, showAssignee }) {
   const [drag, setDrag] = useState(null);
@@ -279,31 +386,58 @@ function Board({ tasks, loading, onOpen, onMove, showAssignee }) {
           <section key={s} aria-label={STATUS[s].label}
             onDragOver={(e) => { e.preventDefault(); setOver(s); }} onDragLeave={() => setOver(null)}
             onDrop={(e) => { e.preventDefault(); setOver(null); if (drag) onMove(drag, s); setDrag(null); }}
-            className={cn('flex min-h-64 w-[82vw] max-w-sm shrink-0 snap-start flex-col rounded-xl border border-t-[3px] bg-canvas p-2 transition-colors md:w-auto md:max-w-none md:shrink',
-              COLUMN_TOP[s], over === s ? 'border-brand-500 bg-brand-50/50' : 'border-line')}>
+            className={cn(columnCls(over === s), 'md:w-auto md:max-w-none md:shrink md:min-w-0', COLUMN_TOP[s])}>
             <header className="flex items-center justify-between gap-2 px-1.5 pb-2 pt-1">
               <span className="flex min-w-0 items-center gap-2 text-sm font-semibold text-ink-900"><span className={cn('size-2 shrink-0 rounded-full', STATUS[s].dot)} /><span className="truncate">{STATUS[s].label}</span></span>
               <span className="flex shrink-0 items-center gap-1">
-                {late > 0 && s !== 'DONE' && <span className="rounded-full bg-danger-50 px-1.5 text-[11px] font-medium text-danger-700" title={`${late} overdue`}>{late} late</span>}
+                {late > 0 && s !== 'DONE' && <span className="whitespace-nowrap rounded-full bg-danger-50 px-1.5 text-[11px] font-medium text-danger-700" title={`${late} overdue`}>{late} late</span>}
                 <span className="rounded-full bg-white px-2 text-xs font-medium tabular-nums text-ink-500 ring-1 ring-line">{items.length}</span>
               </span>
             </header>
             <div className="flex flex-1 flex-col gap-2">
-              {items.map((t) => (
-                <button key={t.id} type="button" draggable onDragStart={() => setDrag(t)} onDragEnd={() => setDrag(null)} onClick={() => onOpen(t)}
-                  className={cn('group min-w-0 rounded-lg border bg-white p-3 text-left shadow-card transition hover:-translate-y-px hover:border-brand-500 hover:shadow-md',
-                    t.overdue ? 'border-danger-600/30' : 'border-line', drag?.id === t.id && 'opacity-50')}>
-                  <div className="flex items-center justify-between gap-2"><span className="text-[11px] font-medium text-ink-400">{t.key}</span><PriorityFlag value={t.priority} withLabel={false} /></div>
-                  <p className={cn('mt-1 line-clamp-2 text-sm font-medium', s === 'DONE' ? 'text-ink-500' : 'text-ink-900 group-hover:text-brand-700')}>{t.title}</p>
-                  {t.project && <p className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-ink-500"><span className="size-1.5 shrink-0 rounded-full" style={{ background: t.project.color }} /><span className="truncate">{t.project.name}</span></p>}
-                  {t.progress > 0 && s !== 'DONE' && <div className="mt-2.5 flex items-center gap-2"><ProgressBar value={t.progress} className="flex-1" /><span className="text-[11px] tabular-nums text-ink-500">{t.progress}%</span></div>}
-                  <div className="mt-2.5 flex min-w-0 items-center justify-between gap-2">
-                    <span className="min-w-0">{s === 'DONE' ? <span className="inline-flex items-center gap-1 text-xs text-success-700"><CheckCircle2 className="size-3.5" />Done</span> : <DueLabel task={t} short />}</span>
-                    {showAssignee && <span className="shrink-0" title={t.assignee.name}><Avatar name={t.assignee.name} className="size-6" /></span>}
-                  </div>
-                </button>
-              ))}
+              {items.map((t) => <TaskCard key={t.id} t={t} onOpen={onOpen} showAssignee={showAssignee} dim={drag?.id === t.id} dragProps={{ draggable: true, onDragStart: () => setDrag(t), onDragEnd: () => setDrag(null) }} />)}
               {!items.length && <p className="rounded-lg border border-dashed border-line px-2 py-6 text-center text-xs text-ink-400">{s === 'BLOCKED' ? 'Nothing blocked' : 'Drop tasks here'}</p>}
+            </div>
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+/** One column per person: see everyone's load side by side; drag a card to someone else to reassign it. */
+function PersonBoard({ tasks, loading, people, onOpen, onReassign }) {
+  const [drag, setDrag] = useState(null);
+  const [over, setOver] = useState(null);
+  if (loading) return <div className="grid gap-3 md:grid-cols-4">{[1, 2, 3, 4].map((s) => <Skeleton key={s} className="h-80" />)}</div>;
+  const ids = [...new Set([...people.map((p) => p.id), ...tasks.map((t) => t.assignee.id)])];
+  const cols = ids.map((id) => ({ id, name: people.find((p) => p.id === id)?.name ?? tasks.find((t) => t.assignee.id === id)?.assignee.name ?? 'Someone', items: tasks.filter((t) => t.assignee.id === id && t.status !== 'CANCELLED') }))
+    .filter((c) => c.items.length || people.some((p) => p.id === c.id));
+  if (!cols.length) return <Card><EmptyState icon={<CheckCircle2 className="size-5" />} title="No tasks match" description="Try removing a filter." /></Card>;
+  const ORDER = { BLOCKED: 0, IN_PROGRESS: 1, TODO: 2, IN_REVIEW: 3, DONE: 4 };
+  return (
+    <div className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-3 md:mx-0 md:px-0">
+      {cols.map((c) => {
+        const open = c.items.filter((t) => t.status !== 'DONE');
+        const late = open.filter((t) => t.overdue).length;
+        const hrs = open.reduce((n, t) => n + (t.estimateHours ?? 0), 0);
+        const items = [...c.items].sort((x, y) => (ORDER[x.status] ?? 9) - (ORDER[y.status] ?? 9) || String(x.dueOn ?? '9').localeCompare(String(y.dueOn ?? '9')));
+        return (
+          <section key={c.id} aria-label={c.name}
+            onDragOver={(e) => { if (onReassign) { e.preventDefault(); setOver(c.id); } }} onDragLeave={() => setOver(null)}
+            onDrop={(e) => { e.preventDefault(); setOver(null); if (drag && onReassign) onReassign(drag, c); setDrag(null); }}
+            className={cn(columnCls(over === c.id), 'border-t-brand-600 md:w-72')}>
+            <header className="flex items-center gap-2 px-1.5 pb-2 pt-1">
+              <Avatar name={c.name} className="size-8 text-xs" />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-semibold text-ink-900">{c.name}</p>
+                <p className="text-xs text-ink-500">{open.length} open{hrs ? ` · ${Math.round(hrs)} h` : ''}</p>
+              </div>
+              {late > 0 && <span className="shrink-0 whitespace-nowrap rounded-full bg-danger-50 px-1.5 text-[11px] font-medium text-danger-700">{late} late</span>}
+            </header>
+            <div className="flex flex-1 flex-col gap-2">
+              {items.map((t) => <TaskCard key={t.id} t={t} onOpen={onOpen} showStatus dim={drag?.id === t.id} dragProps={onReassign ? { draggable: true, onDragStart: () => setDrag(t), onDragEnd: () => setDrag(null) } : {}} />)}
+              {!items.length && <p className="rounded-lg border border-dashed border-line px-2 py-6 text-center text-xs text-ink-400">{onReassign ? 'Free. Drop a task here to give it to them.' : 'No tasks'}</p>}
             </div>
           </section>
         );
