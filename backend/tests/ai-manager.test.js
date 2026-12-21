@@ -11,17 +11,22 @@ import { localDate, addDays } from '../src/services/hr/calendar.js';
 // A fake AI. The manager prompt gets actions built from the refs and keys it was shown; the planner prompt gets a plan.
 let reply = null;
 const asked = [];
+const failures = []; // provider errors to return first: { status, message }
+let fence = false; // wrap the answer in a code fence and a sentence, like a model without JSON mode
 const llm = http.createServer((req, res) => {
   let raw = ''; req.on('data', (c) => { raw += c; });
   req.on('end', () => {
     const body = JSON.parse(raw);
     const [sys0, user] = [body.messages[0].content, body.messages[1].content];
-    asked.push({ sys: sys0, user });
+    asked.push({ sys: sys0, user, body });
+    const fail = failures.shift();
+    if (fail) { res.statusCode = fail.status; res.end(JSON.stringify({ error: { message: fail.message } })); return; }
     const ref = (name) => user.match(new RegExp(`(P\\d+) ${name}`))?.[1];
     const key = (title) => user.match(new RegExp(`(\\S+) "${title}"`))?.[1];
     const out = reply({ sys: sys0, user, ref, key });
     res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(out) } }] }));
+    const content = fence ? `Here is the plan:\n\`\`\`json\n${JSON.stringify(out)}\n\`\`\`` : JSON.stringify(out);
+    res.end(JSON.stringify({ choices: [{ message: { content } }] }));
   });
 });
 
@@ -204,5 +209,26 @@ describe('AI manager', () => {
     assert.equal(slots.length, 1);
     await owner.put('/ai-manager/mode').send({ mode: 'OFF' });
     assert.equal((await aiManagerRuns(new Date(`${day}T14:10:00+05:45`))).runs, 0, 'off means off');
+  });
+
+  it('copes with a free AI plan: retries smaller when too large, and without JSON mode when that fails', async () => {
+    reply = ({ ref }) => ({ tasks: [{ title: 'Write the release notes', assignee: ref('Bina Free'), days: 1 }] });
+    failures.push({ status: 413, message: 'Request too large for model on tokens per minute (TPM): Limit 8000, Requested 9500' });
+    failures.push({ status: 400, message: 'Failed to generate JSON. Please adjust your prompt. See failed_generation.', code: 'json_validate_failed' });
+    fence = true;
+    const from = asked.length;
+    const r = await owner.post('/ai-manager/plan').send({ projectId: project.id, goal: 'Prepare the release notes for the next version.' });
+    fence = false;
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.deepEqual(r.body.data.tasks.map((k) => k.title), ['Write the release notes']);
+    const calls = asked.slice(from).map((x) => x.body);
+    assert.equal(calls.length, 3);
+    assert.ok(calls[0].max_tokens <= 4500 && calls[1].max_tokens <= 2000, 'smaller answer after a 413');
+    assert.ok(calls[1].response_format && !calls[2].response_format, 'JSON mode dropped after it failed');
+
+    failures.push({ status: 429, message: 'Rate limit reached on tokens per minute (TPM): Limit 8000, Used 7000' });
+    const busy = await owner.post('/ai-manager/plan').send({ projectId: project.id, goal: 'Prepare the release notes for the next version.' });
+    assert.equal(busy.status, 429);
+    assert.match(busy.body.error.message, /busy/);
   });
 });
