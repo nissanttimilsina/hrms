@@ -24,7 +24,7 @@ import { Surveys, SurveyPage, Recognition } from './pages/Engagement.jsx';
 import { Workforce, PlanDetail } from './pages/Workforce.jsx';
 import { Requests, RequestDetail, RequestForms } from './pages/Workflows.jsx';
 import { Devices } from './pages/Devices.jsx';
-import { Tasks, TaskDetail, DailyReport, WorkReports, WorkReportDetail, Performance, EmployeePerformance, Projects } from './pages/Work.jsx';
+import { Tasks, TaskDetail, DailyReport, WorkReports, FileReport, WorkReportDetail, Performance, EmployeePerformance, Projects } from './pages/Work.jsx';
 import { RecurringTasks } from './pages/TaskPlanning.jsx';
 import { Assistant } from './pages/Assistant.jsx';
 import { Today } from './pages/Today.jsx';
@@ -199,6 +199,7 @@ function Shell() {
             <Route path="/tasks/recurring" element={<RecurringTasks />} />
             <Route path="/tasks/:id" element={<TaskDetail />} />
             <Route path="/work-reports" element={<WorkReports />} />
+            <Route path="/work-reports/file" element={<FileReport />} />
             <Route path="/work-reports/:id" element={<WorkReportDetail />} />
             <Route path="/performance" element={<Performance />} />
             <Route path="/performance/:id" element={<EmployeePerformance />} />

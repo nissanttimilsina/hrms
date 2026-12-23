@@ -97,9 +97,10 @@ export const RESOURCES = {
   support: { module: 'support', actions: ['view', 'create'] },
   holidays: { module: 'leave', actions: ['view', 'create', 'edit', 'delete'] },
   announcements: { module: 'ess', actions: ['view', 'create', 'edit', 'delete'] },
-  // Work management. tasks: scope = whose tasks (by assignee). work_reports: approve = review and rate.
+  // Work management. tasks: scope = whose tasks (by assignee). work_reports: approve = review and rate;
+  // manage = file a report for an employee (company owner and administrator only).
   tasks: { module: 'tasks', actions: ['view', 'create', 'edit', 'delete', 'export'] },
-  work_reports: { module: 'tasks', actions: ['view', 'create', 'approve', 'export'] },
+  work_reports: { module: 'tasks', actions: ['view', 'create', 'approve', 'export', 'manage'] },
   projects: { module: 'tasks', actions: ['view', 'create', 'edit', 'delete'] },
   // HR letters (employment, salary, experience…). approve = issue or reject; configure = letterhead.
   letters: { module: 'ess', actions: ['view', 'create', 'approve', 'configure'] },
@@ -138,8 +139,9 @@ export const DEFAULT_ROLES = [
   { key: 'company_admin', name: 'Company Administrator', grants: every('COMPANY') },
   { key: 'hr_manager', name: 'HR Manager', grants: [
     ...r(['branches', 'departments', 'employees', 'documents', 'attendance', 'leave', 'shifts', 'recruitment',
-      'performance', 'training', 'assets', 'reports', 'holidays', 'announcements', 'devices', 'tasks', 'work_reports', 'projects', 'letters',
+      'performance', 'training', 'assets', 'reports', 'holidays', 'announcements', 'devices', 'tasks', 'projects', 'letters',
       'onboarding', 'helpdesk', 'appraisals', 'engagement', 'workforce', 'workflows', 'requests'], '*', 'COMPANY'),
+    ...r(['work_reports'], ['view', 'create', 'approve', 'export'], 'COMPANY'),
     ...r(['users', 'roles'], ['view'], 'COMPANY'),
     ...r(['support'], ['view', 'create'], 'COMPANY'),
   ] },

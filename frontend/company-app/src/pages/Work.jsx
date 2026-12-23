@@ -612,12 +612,15 @@ export function TaskDetail() {
 // =========================================================================== daily report (employee)
 const blankItem = (task) => ({ key: Math.random().toString(36).slice(2), taskId: task?.id ?? '', description: '', hours: '', progress: task ? task.progress : '', completed: false });
 
-export function DailyReport() {
+/** My daily report, or with `person` ({ id, name }) one an administrator files for them. */
+export function DailyReport({ person = null, picker = null }) {
   const [sp, setSp] = useSearchParams();
   const date = sp.get('date') ?? todayKtm();
+  const goTo = (d) => setSp((p) => { p.set('date', d); return p; });
+  const base = person ? `/work-reports/for/${person.id}` : '/work-reports/mine';
   const qc = useQueryClient();
   const toast = useToast();
-  const { data, isPending, error } = useQuery({ queryKey: ['my-report', date], queryFn: () => api.get(`/work-reports/mine?date=${date}`) });
+  const { data, isPending, error } = useQuery({ queryKey: ['my-report', person?.id ?? 'me', date], queryFn: () => api.get(`${base}?date=${date}`) });
   const [form, setForm] = useState(null);
   useEffect(() => {
     if (!data) return;
@@ -628,15 +631,15 @@ export function DailyReport() {
         : data.tasks.filter((t) => t.status === 'IN_PROGRESS').slice(0, 5).map((t) => blankItem(t)),
     });
   }, [data]);
-  const save = useAction((submit) => api.put(`/work-reports/mine/${date}`, {
+  const save = useAction((submit) => api.put(`${base}/${date}`, {
     summary: form.summary || null, challenges: form.challenges || null, planNext: form.planNext || null, submit,
     items: form.items.filter((i) => i.description.trim() || i.taskId).map((i) => {
       const task = data.tasks.find((t) => t.id === i.taskId);
       return { taskId: i.taskId || null, description: i.description.trim() || (task ? `Worked on ${task.title}` : 'Work'), hours: Number(i.hours) || 0, progress: i.progress === '' ? null : Number(i.progress), completed: !!i.completed };
     }),
   }), {
-    success: (r, submit) => (submit ? 'Report submitted to your manager' : 'Draft saved'),
-    onDone: () => { qc.invalidateQueries({ queryKey: ['my-report'] }); qc.invalidateQueries({ queryKey: ['dash-report'] }); qc.invalidateQueries({ queryKey: ['/tasks'] }); qc.invalidateQueries({ queryKey: ['dash-tasks'] }); },
+    success: (r, submit) => (!submit ? 'Draft saved' : person ? `Report submitted for ${person.name}` : 'Report submitted to your manager'),
+    onDone: () => { qc.invalidateQueries({ queryKey: ['my-report'] }); qc.invalidateQueries({ queryKey: ['/work-reports'] }); qc.invalidateQueries({ queryKey: ['missing-reports'] }); qc.invalidateQueries({ queryKey: ['dash-report'] }); qc.invalidateQueries({ queryKey: ['/tasks'] }); qc.invalidateQueries({ queryKey: ['dash-tasks'] }); },
   });
   if (error) return <EmptyState title="Daily reports are not available" description={error.message} />;
   if (isPending || !form) return <Skeleton className="h-96" />;
@@ -649,28 +652,31 @@ export function DailyReport() {
   const minDate = addDays(todayKtm(), -14);
   return (
     <>
-      <PageHeader title="Daily work report" description="What you worked on, what you finished and what got in the way. Your manager reviews it and gives feedback."
+      <PageHeader title={person ? 'File a report for someone' : 'Daily work report'} description={person ? `${person.name} is told about it, and the report shows that you filed it.` : 'What you worked on, what you finished and what got in the way. Your manager reviews it and gives feedback.'}
         actions={<div className="flex items-center gap-2">
-          <Button variant="secondary" size="sm" disabled={date <= minDate} onClick={() => setSp({ date: addDays(date, -1) })} aria-label="Previous day">‹</Button>
-          <Input type="date" value={date} min={minDate} max={todayKtm()} onChange={(e) => e.target.value && setSp({ date: e.target.value })} className="w-64" aria-label="Report date" />
-          <Button variant="secondary" size="sm" disabled={date >= todayKtm()} onClick={() => setSp({ date: addDays(date, 1) })} aria-label="Next day">›</Button>
+          <Button variant="secondary" size="sm" disabled={date <= minDate} onClick={() => goTo(addDays(date, -1))} aria-label="Previous day">‹</Button>
+          <Input type="date" value={date} min={minDate} max={todayKtm()} onChange={(e) => e.target.value && goTo(e.target.value)} className="w-64" aria-label="Report date" />
+          <Button variant="secondary" size="sm" disabled={date >= todayKtm()} onClick={() => goTo(addDays(date, 1))} aria-label="Next day">›</Button>
         </div>} />
 
+      {picker}
       <div className="grid grid-cols-1 [&>*]:min-w-0 gap-5 lg:grid-cols-[1fr_19rem]">
         <div className="space-y-5">
+          {data.writtenByEmployee && <p className="rounded-xl border border-warning-600/20 bg-warning-50 p-4 text-sm text-ink-900">{person.name} {r ? 'wrote the report for this day' : 'has started a draft for this day'}. Only they can change it.</p>}
+          {!person && r?.filedBy && <p className="rounded-xl border border-line bg-canvas p-4 text-sm text-ink-700">{r.filedBy.name} filed this report for you.{editable && ' You can change it before it is submitted.'}</p>}
           {r && r.status !== 'DRAFT' && (
             <div className={cn('rounded-xl border p-4', r.status === 'APPROVED' ? 'border-success-600/20 bg-success-50' : r.status === 'CHANGES_REQUESTED' ? 'border-danger-600/20 bg-danger-50' : 'border-warning-600/20 bg-warning-50')}>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="font-semibold text-ink-900">{r.status === 'APPROVED' ? 'Reviewed and approved' : r.status === 'CHANGES_REQUESTED' ? 'Your manager asked for changes' : 'Submitted, waiting for review'}</p>
+                <p className="font-semibold text-ink-900">{r.status === 'APPROVED' ? 'Reviewed and approved' : r.status === 'CHANGES_REQUESTED' ? (person ? 'Changes were requested' : 'Your manager asked for changes') : 'Submitted, waiting for review'}</p>
                 {r.rating && <Stars value={r.rating} />}
               </div>
               {r.feedback && <p className="mt-2 whitespace-pre-wrap text-sm text-ink-700"><span className="font-medium">{r.reviewer?.name ?? (r.feedback.includes('Reviewed by AI') ? 'AI reviewer' : 'Manager')}:</span> {r.feedback}</p>}
-              {r.status === 'SUBMITTED' && <p className="mt-1 text-sm text-ink-700">Submitted {dt(r.submittedAt, true)}. You can change it only if your manager asks for changes.</p>}
+              {r.status === 'SUBMITTED' && <p className="mt-1 text-sm text-ink-700">Submitted {dt(r.submittedAt, true)}. {person ? 'It can be changed only if the reviewer asks for changes.' : 'You can change it only if your manager asks for changes.'}</p>}
             </div>
           )}
 
           <Card>
-            <CardHeader title="Work done" description="Add each task you worked on. Progress and completion are copied to the task when you submit." actions={<span className="text-sm font-semibold tabular-nums text-ink-900">{Math.round(total * 100) / 100} h</span>} />
+            <CardHeader title="Work done" description={`Add each task ${person ? 'they' : 'you'} worked on. Progress and completion are copied to the task when you submit.`} actions={<span className="text-sm font-semibold tabular-nums text-ink-900">{Math.round(total * 100) / 100} h</span>} />
             <CardBody className="space-y-3">
               {form.items.length > 0 && <div className="hidden grid-cols-[1fr_6rem_7rem_2.25rem] gap-2 px-3 text-xs font-medium text-ink-500 sm:grid"><span>Task</span><span>Hours</span><span>Progress after today</span><span /></div>}
               {form.items.map((i) => {
@@ -684,7 +690,7 @@ export function DailyReport() {
                       {task ? <div className="flex items-center gap-1"><Input aria-label="Progress %" type="number" min={0} max={100} step={5} disabled={!editable || i.completed} value={i.completed ? 100 : i.progress} onChange={(e) => setItem(i.key, { progress: e.target.value })} /><span className="text-sm text-ink-500">%</span></div> : <span />}
                       {editable && <Button variant="ghost" size="sm" onClick={() => setForm((f) => ({ ...f, items: f.items.filter((x) => x.key !== i.key) }))} aria-label="Remove line"><X className="size-4" /></Button>}
                     </div>
-                    <Textarea rows={2} className="mt-2" disabled={!editable} placeholder={task ? 'What exactly did you do on this task today?' : 'Describe the work (meeting, support, training…)'} value={i.description} onChange={(e) => setItem(i.key, { description: e.target.value })} aria-label="Description" />
+                    <Textarea rows={2} className="mt-2" disabled={!editable} placeholder={task ? (person ? 'What exactly was done on this task?' : 'What exactly did you do on this task today?') : 'Describe the work (meeting, support, training…)'} value={i.description} onChange={(e) => setItem(i.key, { description: e.target.value })} aria-label="Description" />
                     {task && <div className="mt-2"><Checkbox disabled={!editable} label={task.requiresReview ? 'Finished: send for review' : 'Finished this task'} checked={i.completed} onChange={(e) => setItem(i.key, { completed: e.target.checked })} /></div>}
                   </div>
                 );
@@ -702,8 +708,8 @@ export function DailyReport() {
 
           <Card>
             <CardBody className="grid grid-cols-1 [&>*]:min-w-0 gap-4 py-5">
-              <Field label="Summary of the day" hint="The main things you completed."><Textarea rows={3} disabled={!editable} value={form.summary} onChange={(e) => setForm((f) => ({ ...f, summary: e.target.value }))} /></Field>
-              <Field label="Challenges or blockers" hint="Anything that slowed you down or needs your manager's help."><Textarea rows={3} disabled={!editable} value={form.challenges} onChange={(e) => setForm((f) => ({ ...f, challenges: e.target.value }))} /></Field>
+              <Field label="Summary of the day" hint={person ? 'The main things they completed.' : 'The main things you completed.'}><Textarea rows={3} disabled={!editable} value={form.summary} onChange={(e) => setForm((f) => ({ ...f, summary: e.target.value }))} /></Field>
+              <Field label="Challenges or blockers" hint={person ? 'Anything that slowed them down or needs help.' : "Anything that slowed you down or needs your manager's help."}><Textarea rows={3} disabled={!editable} value={form.challenges} onChange={(e) => setForm((f) => ({ ...f, challenges: e.target.value }))} /></Field>
               <Field label="Plan for the next working day"><Textarea rows={2} disabled={!editable} value={form.planNext} onChange={(e) => setForm((f) => ({ ...f, planNext: e.target.value }))} /></Field>
             </CardBody>
             {editable && (
@@ -727,15 +733,15 @@ export function DailyReport() {
                   <div><dt className="text-xs text-ink-500">Status</dt><dd className="font-medium">{att.status.replace('_', ' ').toLowerCase()}{att.lateMinutes > 0 && <span className="text-warning-700"> · {att.lateMinutes} min late</span>}</dd></div>
                 </dl>
               ) : <p className="text-ink-500">No attendance recorded for this day.</p>}
-              {att?.workedMinutes > 0 && total > att.workedMinutes / 60 + 0.5 && <p className="mt-3 rounded-md bg-warning-50 p-2 text-xs text-warning-700">You reported more hours than your attendance shows.</p>}
+              {att?.workedMinutes > 0 && total > att.workedMinutes / 60 + 0.5 && <p className="mt-3 rounded-md bg-warning-50 p-2 text-xs text-warning-700">{person ? 'The report has more hours than their attendance shows.' : 'You reported more hours than your attendance shows.'}</p>}
             </CardBody>
           </Card>
           <Card>
             <CardHeader title="Recent reports" />
             <ul className="divide-y divide-line">
-              {data.recent.length === 0 && <li className="px-5 py-4 text-sm text-ink-500">Your submitted reports will appear here.</li>}
+              {data.recent.length === 0 && <li className="px-5 py-4 text-sm text-ink-500">{person ? 'Their submitted reports will appear here.' : 'Your submitted reports will appear here.'}</li>}
               {data.recent.map((x) => (
-                <li key={x.id}><button type="button" onClick={() => setSp({ date: x.date })} className="w-full px-5 py-3 text-left hover:bg-subtle">
+                <li key={x.id}><button type="button" onClick={() => goTo(x.date)} className="w-full px-5 py-3 text-left hover:bg-subtle">
                   <div className="flex items-center justify-between gap-2"><span className="text-sm font-medium">{dt(x.date)}</span>{x.rating ? <Stars value={x.rating} size="size-3.5" /> : <Badge tone={REPORT_STATUS[x.status].tone}>{REPORT_STATUS[x.status].label}</Badge>}</div>
                   {x.feedback && <p className="mt-1 line-clamp-2 text-xs text-ink-500">“{x.feedback}”</p>}
                 </button></li>
@@ -744,6 +750,30 @@ export function DailyReport() {
           </Card>
         </aside>
       </div>
+    </>
+  );
+}
+
+/** Administrators: choose an employee and file their daily report for them. */
+export function FileReport() {
+  const a = useAuth();
+  const [sp, setSp] = useSearchParams();
+  const { data: people, error } = useAssignees(a.can('work_reports:manage'));
+  if (!a.can('work_reports:manage')) return <EmptyState title="You cannot file reports for others" description="Only the company owner and administrators can do this." />;
+  if (error) return <EmptyState title="Could not load the employees" description={error.message} />;
+  if (!people) return <Skeleton className="h-96" />;
+  const others = people.filter((p) => p.id !== a.employeeId);
+  const person = others.find((p) => p.id === sp.get('employee'));
+  const picker = (
+    <Card className="mb-5"><CardBody className="py-4">
+      <Field label="Employee"><Select value={person?.id ?? ''} onChange={(e) => setSp((p) => { p.set('employee', e.target.value); return p; })} placeholder="Choose an employee" options={others.map((p) => ({ value: p.id, label: `${p.name} (${p.employeeCode})` }))} /></Field>
+    </CardBody></Card>
+  );
+  if (person) return <DailyReport key={person.id} person={person} picker={picker} />;
+  return (
+    <>
+      <PageHeader title="File a report for someone" description="Write a daily report for an employee. They are told about it, and the report shows that you filed it." />
+      {picker}
     </>
   );
 }
@@ -785,13 +815,15 @@ function AiReportReview({ onDone }) {
 }
 
 export function WorkReports() {
+  const a = useAuth();
   const nav = useNavigate();
   const [range, setRange] = useState({ from: addDays(todayKtm(), -30), to: todayKtm() });
   const list = useList('/work-reports', { status: 'SUBMITTED', ...range, pageSize: 50 });
   const { data: missing } = useQuery({ queryKey: ['missing-reports'], queryFn: () => api.get('/work-reports/missing'), retry: false });
   return (
     <>
-      <PageHeader title="Work reports" description="Review your team's daily reports, rate them and leave feedback." />
+      <PageHeader title="Work reports" description="Review your team's daily reports, rate them and leave feedback."
+        actions={a.can('work_reports:manage') && <Button variant="secondary" onClick={() => nav('/work-reports/file')}><Plus className="size-4" />File for an employee</Button>} />
       <AiReportReview onDone={() => list.refetch?.()} />
       <div className="grid grid-cols-1 [&>*]:min-w-0 gap-5 lg:grid-cols-[1fr_17rem]">
         <div>
@@ -864,7 +896,7 @@ export function WorkReportDetail() {
       <button type="button" onClick={() => nav(-1)} className="mb-3 inline-flex items-center gap-1.5 text-sm text-ink-500 hover:text-ink-900"><ArrowLeft className="size-4" />Back</button>
       <div className="mb-5 flex flex-wrap items-center gap-4">
         <Avatar name={r.employee.name} className="size-11 text-sm" />
-        <div><h1 className="text-xl font-semibold">{r.employee.name}</h1><p className="text-sm text-ink-500">Daily report for {dt(r.date)}{r.submittedAt && ` · submitted ${dt(r.submittedAt, true)}`}</p></div>
+        <div><h1 className="text-xl font-semibold">{r.employee.name}</h1><p className="text-sm text-ink-500">Daily report for {dt(r.date)}{r.submittedAt && ` · submitted ${dt(r.submittedAt, true)}`}{r.filedBy && ` · filed by ${r.filedBy.name}`}</p></div>
         <Badge tone={REPORT_STATUS[r.status].tone} className="ml-auto">{REPORT_STATUS[r.status].label}</Badge>
       </div>
       <div className="grid grid-cols-1 [&>*]:min-w-0 gap-5 lg:grid-cols-[1fr_20rem]">

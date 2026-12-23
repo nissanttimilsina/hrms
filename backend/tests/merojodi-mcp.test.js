@@ -90,7 +90,7 @@ test('management rejects route injection, read-only writes and duplicate request
   const duplicate = await run(args, { set: async (...params) => { assert.equal(params.at(-1), 'NX'); return null; } });
   assert.match(duplicate.result.content[0].text, /Already attempted/);
   const list = await workRpc({ body: { jsonrpc: '2.0', id: 1, method: 'tools/list' } }, auth);
-  assert.equal(list.result.tools.length, 16);
+  assert.equal(list.result.tools.length, 18);
   assert.ok(list.result.tools.every(t => t.annotations.readOnlyHint || t.inputSchema.required.includes('requestId')));
 });
 
