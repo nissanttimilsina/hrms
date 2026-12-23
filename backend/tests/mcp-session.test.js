@@ -64,10 +64,11 @@ test('a signed-in connection works and survives a token refresh', async () => {
   assert.equal((await call(next.body.access_token)).status, 200);
 });
 
-test('signing out of HRMS answers 401 so the client asks to reconnect', async () => {
-  const c = await connect();
-  const out = await post('/api/v1/auth/logout', {}, { Authorization: `Bearer ${c.accessToken}`, Cookie: c.cookie, 'X-Requested-With': 'XMLHttpRequest' });
-  assert.ok(out.status < 300, JSON.stringify(out.body));
+const headers = (c) => ({ Authorization: `Bearer ${c.accessToken}`, Cookie: c.cookie, 'X-Requested-With': 'XMLHttpRequest' });
+const connectorOf = async (c) => (await api().get('/api/v1/auth/sessions').set({ Host: HOST, ...headers(c) })).body.data
+  .filter((s) => s.userAgent === 'Claude connector').sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+
+async function assertEnded(c) {
   for (const method of ['initialize', 'tools/list']) {
     const res = await call(c.access_token, method);
     assert.equal(res.status, 401);
@@ -76,6 +77,29 @@ test('signing out of HRMS answers 401 so the client asks to reconnect', async ()
   const again = await refresh(c.refresh_token);
   assert.equal(again.status, 400);
   assert.equal(again.body.error, 'invalid_grant');
+}
+
+test('signing out of the browser keeps the connector connected', async () => {
+  const c = await connect();
+  assert.equal((await post('/api/v1/auth/logout', {}, headers(c))).status, 200);
+  assert.equal((await call(c.access_token)).status, 200);
+  assert.equal((await refresh(c.refresh_token)).status, 200);
+});
+
+test('signing out of the connector under Account security ends it', async () => {
+  const c = await connect();
+  const s = await connectorOf(c);
+  const days = (new Date((await db.sys.AuthSession.findOne({ where: { familyId: s.familyId } })).expiresAt) - Date.now()) / 86_400_000;
+  assert.ok(days > 6.9 && days <= 7);
+  const out = await api().delete(`/api/v1/auth/sessions/${s.familyId}`).set({ Host: HOST, ...headers(c) });
+  assert.equal(out.status, 200);
+  await assertEnded(c);
+});
+
+test('signing out everywhere ends the connector', async () => {
+  const c = await connect();
+  assert.equal((await post('/api/v1/auth/logout-all', {}, headers(c))).status, 200);
+  await assertEnded(c);
 });
 
 test('an expired sign-in answers 401', async () => {

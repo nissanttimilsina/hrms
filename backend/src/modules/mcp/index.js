@@ -4,7 +4,7 @@ import { Op } from 'sequelize';
 import { app, sys, withTenant } from '../../database/index.js';
 import { tenantIdForHost } from '../../middleware/tenant.js';
 import { allFeatureKeys } from '../../middleware/authorize.js';
-import { isSessionRevoked } from '../../services/auth.service.js';
+import { createAppSession, isSessionRevoked } from '../../services/auth.service.js';
 import { getTenantContext, evaluateAccess } from '../../services/subscription.service.js';
 import { loadGrants } from '../../services/rbac.service.js';
 import { redis } from '../../services/redis.js';
@@ -95,6 +95,6 @@ export function mcpRouter(limit) {
   const work = process.env.HRMS_WORK_MCP_ENABLED === 'true'
     ? async (req, user) => workRpc(req, await read(user, true, true), redis)
     : undefined;
-  if (redis) routes(r, { redis, session, signedIn, read, work, onError, callback: process.env.MEROJODI_MCP_REDIRECT });
+  if (redis) routes(r, { redis, session, connect: createAppSession, signedIn, read, work, onError, callback: process.env.MEROJODI_MCP_REDIRECT });
   return r;
 }

@@ -17,7 +17,9 @@ const appName = uri => claude.includes(uri) ? 'Claude' : 'ChatGPT';
 // Clients registered before Claude support stored a single redirect.
 const registered = client => client?.redirects ?? (client?.redirect ? [client.redirect] : []);
 
-export function routes(router, { redis, session, signedIn, read, work, callback, onError = () => {} }) {
+const LIFETIME_MS = 7 * 86400000;
+
+export function routes(router, { redis, session, connect, signedIn, read, work, callback, onError = () => {} }) {
   const manage = 'hrms.manage';
   const scopes = work ? [scope, manage] : [scope];
   const redirect = callback || chatgpt;
@@ -91,7 +93,7 @@ export function routes(router, { redis, session, signedIn, read, work, callback,
       ? '<button name="decision" value="manage">Allow work management</button> <button name="decision" value="allow">Allow read-only access</button>'
       : `<button name="decision" value="allow">Allow ${managing ? 'work management' : 'read-only access'}</button>`;
     return res.type('html').send(`<!doctype html><title>Lishnu HRMS</title><h1>Connect ${choose ? 'Lishnu HRMS' : managing ? 'all accessible HRMS projects' : 'MeroJodi'} to ${name}?</h1>
-      <p>Sign in to Lishnu HRMS in another tab first. ${choose ? `Work management: ${manageText}. Read-only: ${readText} in MeroJodi. Either choice lasts` : managing ? manageText : readText} for up to 7 days. Sign out of HRMS to disconnect.</p>
+      <p>Sign in to Lishnu HRMS in another tab first. ${choose ? `Work management: ${manageText}. Read-only: ${readText} in MeroJodi. Either choice lasts` : managing ? manageText : readText} for up to 7 days, also after you sign out of this browser. To disconnect sooner, open Account security in HRMS and sign out of ${name} connector.</p>
       <form method="post" action="${root}/authorize"><input type="hidden" name="ticket" value="${ticket}">
       ${buttons} <button name="decision" value="deny">Cancel</button></form>`);
   }));
@@ -105,12 +107,13 @@ export function routes(router, { redis, session, signedIn, read, work, callback,
     next.searchParams.set('iss', origin);
     if (decision === 'allow' || (decision === 'manage' && c.choose)) {
       const managing = c.managing || decision === 'manage';
-      const user = await session(req.cookies.hrms_rt, managing).catch(err => {
+      const approver = await session(req.cookies.hrms_rt, managing).catch(err => {
         if (err instanceof SessionEnded) return null;
         throw err;
       });
-      if (!user) return res.status(403).send(`Sign in to Lishnu HRMS first, then reconnect from ${appName(c.redirect)}.`);
-      const code = await save('code', { ...c, managing, user: managing ? { ...user, work: true } : user, until: Date.now() + 7 * 86400000 }, 60);
+      if (!approver) return res.status(403).send(`Sign in to Lishnu HRMS first, then reconnect from ${appName(c.redirect)}.`);
+      const user = await connect({ ...approver, name: `${appName(c.redirect)} connector`, ttlMs: LIFETIME_MS, req });
+      const code = await save('code', { ...c, managing, user: managing ? { ...user, work: true } : user, until: Date.now() + LIFETIME_MS }, 60);
       next.searchParams.set('code', code);
     } else next.searchParams.set('error', 'access_denied');
     return res.redirect(303, next.href);

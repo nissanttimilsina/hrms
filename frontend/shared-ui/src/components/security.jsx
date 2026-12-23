@@ -209,6 +209,7 @@ function PasswordCard({ api, base, onChanged }) {
 }
 
 const device = (ua = '') => {
+  if (/^\w+ connector$/.test(ua ?? '')) return ua; // an app connected through the HRMS connector
   const b = /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
   const os = /iPhone|iPad/.test(ua) ? 'iPhone' : /Android/.test(ua) ? 'Android' : /Mac OS X/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : '';
   return os ? `${b} on ${os}` : b;
@@ -221,7 +222,7 @@ function SessionsCard({ api, base, formatDate }) {
   const end = async (id) => { await api.del(`${base}/sessions/${id}`); load(); };
   return (
     <Card>
-      <CardHeader title="Where you're signed in" description="Sign out of devices you don't recognise." />
+      <CardHeader title="Where you're signed in" description="Sign out of devices and connected apps you don't recognise." />
       {!rows ? <CardBody><Skeleton className="h-20" /></CardBody> : (
         <ul className="divide-y divide-line">
           {rows.map((s) => (

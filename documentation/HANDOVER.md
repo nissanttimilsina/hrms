@@ -212,7 +212,7 @@ documentation/  HANDOVER.md (this), PROGRESS.md (release status), architecture/o
 
 **Tokens and sessions:**
 - Access token: a 15-minute JWT, `ACCESS_TOKEN_TTL_SECONDS=900`.
-- Refresh token: a 30-day httpOnly cookie, rotated on every use, with reuse detection.
+- Refresh token: a 30-day httpOnly cookie, rotated on every use, with reuse detection. A repeat of the old cookie within 30 seconds of rotation is accepted, because a reload can lose the reply that carried the new one.
 - Every request rechecks the user's status, so a DISABLED user is cut off immediately.
 - Passwords use argon2id. After `LOGIN_MAX_FAILED_ATTEMPTS` failures the account locks for `LOGIN_LOCK_MINUTES`.
 - **Two-step verification (TOTP)** for company users and Super Admin staff (migration 021, `services/mfa.service.js`, `modules/auth/mfa.routes.js`). Login returns `{ mfaRequired, mfaToken }` (5-minute challenge, 5 tries) and `POST /auth/login/mfa` finishes it; secrets encrypted with `DATA_ENCRYPTION_KEY`; 10 hashed one-time recovery codes; replay guard in Redis. Company policy `security.require_mfa` (`off` / `admins` / `everyone`) is enforced in `authenticateTenant` (403 `MFA_SETUP_REQUIRED` outside `/auth`). Admins reset a lost phone via `POST /users/:id/mfa/reset` (and `/admin/staff/:id/mfa/reset`). UI: Account security page in both apps (topbar name).
@@ -530,7 +530,7 @@ The owner asked to "complete all the roadmap things" from the website, in this o
   - `backend/src/modules/mcp/`, only on `lishnu.hrms.lishnutech.com`, enabled by `MEROJODI_MCP_ENABLED=true` (needs Redis). `HRMS_WORK_MCP_ENABLED=true` adds the 16 work-management tools (scope `hrms.manage`); otherwise only the MeroJodi read tools (`merojodi.read`).
   - Stateless Streamable HTTP at `/api/v1/mcp`, OAuth 2.1 with PKCE S256, dynamic client registration, RFC 9728 and RFC 8414 metadata. The person must be signed in to HRMS in the same browser when they approve.
   - Allowed callbacks: ChatGPT (`MEROJODI_MCP_REDIRECT` or the default) and Claude (`https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback`). Claude requests the scope from `WWW-Authenticate`, so for Claude the consent page offers both work management and read-only access.
-  - A connection lives only as long as the HRMS sign-in used to approve it. When that sign-in ends (sign out, expiry, disabled account) the endpoint answers 401 and refresh answers `invalid_grant`, so the client asks the person to reconnect. A missing permission or blocked plan is 403. 503 means a real server fault and is logged as `mcp request failed`.
+  - Each connection has its own session (`createAppSession`), listed under Account security as "Claude connector" or "ChatGPT connector". It lasts 7 days and survives signing out of the browser. It ends when the person signs it out there, signs out everywhere, changes the password or is disabled. The endpoint then answers 401 and refresh answers `invalid_grant`, so the client asks the person to reconnect. A missing permission or blocked plan is 403. 503 means a real server fault and is logged as `mcp request failed`.
   - Add in Claude: Settings, Connectors, Add custom connector, URL `https://lishnu.hrms.lishnutech.com/api/v1/mcp`, no client ID or secret.
 - **Storage:** `STORAGE_DRIVER` is local disk (`/app/storage` volume) or S3-compatible (`@aws-sdk/client-s3`).
 - **DNS and TLS:** Cloudflare DNS. A wildcard certificate is issued by `infrastructure/vps/issue-cert.sh` using certbot's dns-cloudflare plugin.
