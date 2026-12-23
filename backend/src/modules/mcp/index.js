@@ -10,7 +10,9 @@ import { loadGrants } from '../../services/rbac.service.js';
 import { redis } from '../../services/redis.js';
 import { employeeIdsInScope, label, OPEN } from '../../services/work.service.js';
 import { localDate } from '../../services/hr/calendar.js';
+import { logger } from '../../utils/logger.js';
 import { sha256 } from '../../utils/crypto.js';
+import { AccessDenied, SessionEnded } from './errors.js';
 import { routes } from './oauth.js';
 
 const host = 'lishnu.hrms.lishnutech.com';
@@ -33,17 +35,17 @@ async function session(cookie, manage = false) {
 
 async function read({ tenantId, userId, familyId }, checkOnly = false, manage = false) {
   const current = await active({ userId, familyId });
-  if (!current || current.tenantId !== tenantId || await isSessionRevoked(familyId)) throw Error('Inactive session');
+  if (!current || current.tenantId !== tenantId || await isSessionRevoked(familyId)) throw new SessionEnded('Inactive session');
   const ctx = await getTenantContext(tenantId);
-  if (evaluateAccess(ctx).state === 'BLOCKED') throw Error('Subscription blocked');
+  if (evaluateAccess(ctx).state === 'BLOCKED') throw new AccessDenied('Subscription blocked');
   const features = await allFeatureKeys();
   return withTenant(tenantId, async t => {
     const user = await app.User.findByPk(userId, { transaction: t });
-    if (user?.status !== 'ACTIVE') throw Error('Inactive account');
+    if (user?.status !== 'ACTIVE') throw new SessionEnded('Inactive account');
     const grants = await loadGrants(userId, t);
     for (const name of ['tasks:view', 'projects:view']) {
       const grant = grants.get(name);
-      if (!grant || (grant.module && features.has(grant.module) && !ctx.features.includes(grant.module))) throw Error('Permission denied');
+      if (!grant || (grant.module && features.has(grant.module) && !ctx.features.includes(grant.module))) throw new AccessDenied('Permission denied');
     }
     if (manage) {
       const employee = user.employeeId && await app.Employee.findByPk(user.employeeId, { transaction: t });
@@ -53,7 +55,7 @@ async function read({ tenantId, userId, familyId }, checkOnly = false, manage = 
       };
     }
     const project = await app.Project.findOne({ where: { code: 'MEROJODI', deletedAt: null }, attributes: ['id', 'code'], transaction: t });
-    if (!project) throw Error('Project unavailable');
+    if (!project) throw new AccessDenied('Project unavailable');
     if (checkOnly) return [];
     const employee = user.employeeId && await app.Employee.findByPk(user.employeeId, { transaction: t });
     const principal = { userId, employeeId: employee?.id ?? null, departmentId: employee?.departmentId ?? null, branchId: employee?.branchId ?? null };
@@ -74,12 +76,25 @@ async function read({ tenantId, userId, familyId }, checkOnly = false, manage = 
   });
 }
 
+// Asked before a refresh token is spent, so a database fault does not cost the person their connection.
+async function signedIn({ tenantId, userId, familyId }) {
+  const current = await active({ userId, familyId });
+  if (!current || current.tenantId !== tenantId || await isSessionRevoked(familyId)) return false;
+  const user = await withTenant(tenantId, t => app.User.findByPk(userId, { attributes: ['status'], transaction: t }));
+  return user?.status === 'ACTIVE';
+}
+
+// Database errors carry the query and its values, so log only what identifies the fault.
+const onError = (err, req) => logger.error({
+  requestId: req.id, path: req.path, errorName: err?.name, errorCode: err?.original?.code ?? err?.code,
+}, 'mcp request failed');
+
 export function mcpRouter(limit) {
   const r = express.Router();
   r.use(limit, express.urlencoded({ extended: false, limit: '16kb' }));
   const work = process.env.HRMS_WORK_MCP_ENABLED === 'true'
     ? async (req, user) => workRpc(req, await read(user, true, true), redis)
     : undefined;
-  if (redis) routes(r, { redis, session, read, work, callback: process.env.MEROJODI_MCP_REDIRECT });
+  if (redis) routes(r, { redis, session, signedIn, read, work, onError, callback: process.env.MEROJODI_MCP_REDIRECT });
   return r;
 }
