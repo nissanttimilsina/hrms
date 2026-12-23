@@ -1,7 +1,7 @@
 import './helpers/env.js';
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 // The connector only answers on the production company host.
 process.env.ROOT_DOMAIN = 'hrms.lishnutech.com';
@@ -58,7 +58,9 @@ test('a signed-in connection works and survives a token refresh', async () => {
   const c = await connect();
   const list = await call(c.access_token);
   assert.equal(list.status, 200);
-  assert.equal(list.body.result.tools.length, 16);
+  assert.equal(list.body.result.tools.length, 18);
+  const names = list.body.result.tools.map((k) => k.name);
+  assert.ok(names.includes('employee_report') && names.includes('save_employee_report'));
   const next = await refresh(c.refresh_token);
   assert.equal(next.status, 200);
   assert.equal((await call(next.body.access_token)).status, 200);
@@ -139,4 +141,23 @@ test('a server fault stays 503 and does not spend the refresh token', async (t) 
   assert.equal((await refresh(c.refresh_token)).status, 503);
   db.sys.AuthSession.findOne = original;
   assert.equal((await refresh(c.refresh_token)).status, 200);
+});
+
+test('an administrator files a report for an employee through the connector', async () => {
+  const c = await connect();
+  const tool = async (name, args) => (await call(c.access_token, 'tools/call', { name, arguments: args })).body.result;
+  const headers2 = { Host: HOST, ...headers(c) };
+  const token = (await signIn()).accessToken;
+  const auth = { ...headers2, Authorization: `Bearer ${token}` };
+  const branch = (await api().get('/api/v1/branches').set(auth)).body.data[0];
+  const e = (await api().post('/api/v1/employees').set(auth).send({ firstName: 'Mina', lastName: 'Rai', joinedOn: '2024-01-01', branchId: branch.id })).body.data;
+  const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(new Date());
+  assert.equal((await tool('my_report', { date })).isError, true); // this login has no employee record
+  const before = JSON.parse((await tool('employee_report', { employeeId: e.id, date })).content[0].text).data;
+  assert.deepEqual([before.report, before.editable, before.employee.id], [null, true, e.id]);
+  const saved = await tool('save_employee_report', { requestId: randomUUID(), employeeId: e.id, date, summary: 'Stock count', hours: 3, submit: true, items: [{ description: 'Counted stock', hours: 3, completed: true }] });
+  assert.ok(!saved.isError, JSON.stringify(saved));
+  const report = JSON.parse(saved.content[0].text).data;
+  assert.deepEqual([report.employee.id, report.status, report.hours], [e.id, 'SUBMITTED', 3]);
+  assert.ok(report.filedBy.name);
 });

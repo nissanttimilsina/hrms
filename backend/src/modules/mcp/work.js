@@ -53,11 +53,14 @@ add('comment_task', 'Post a task comment.', tasksRouter, 'POST', '/:id/comments'
 add('link_pull_request', 'Attach a GitHub pull request to a task.', tasksRouter, 'POST', '/:id/github', {
   id: uuid, url: str(300).regex(/^https:\/\/github\.com\/[\w-]+\/[\w.-]+\/pull\/[1-9]\d*$/),
 });
-add('my_report', 'Read your daily report before replacing it.', workReportsRouter, 'GET', '/mine', { date });
-add('save_report', 'Replace your full daily report including all items. Set submit true only to submit for review.', workReportsRouter, 'PUT', '/mine/:date', {
+const reportFields = {
   date, summary: str(10000), challenges: str(5000).optional(), planNext: str(5000).optional(), hours, submit: z.boolean(),
   items: z.array(z.strictObject({ taskId: uuid.optional(), description: str(2000), hours, progress: progress.optional(), completed: z.boolean() })).max(40),
-});
+};
+add('my_report', 'Read your daily report before replacing it.', workReportsRouter, 'GET', '/mine', { date });
+add('save_report', 'Replace your full daily report including all items. Set submit true only to submit for review.', workReportsRouter, 'PUT', '/mine/:date', reportFields);
+add('employee_report', "Read an employee's daily report before filing it for them. Administrators only. employeeId comes from assignees.", workReportsRouter, 'GET', '/for/:employeeId', { employeeId: uuid, date });
+add('save_employee_report', "File a daily report for an employee, replacing all items of one an administrator filed before. Administrators only. The report shows who filed it. A report the employee wrote cannot be changed. Set submit true only to submit for review.", workReportsRouter, 'PUT', '/for/:employeeId/:date', { employeeId: uuid, ...reportFields });
 add('reports', 'List visible team reports.', workReportsRouter, 'GET', '/', { ...range, ...page, employeeId: uuid.optional(),
   status: z.enum(['ALL', 'SUBMITTED', 'APPROVED', 'CHANGES_REQUESTED']).optional() });
 add('report', 'Read a report before review.', workReportsRouter, 'GET', '/:id', { id: uuid });
@@ -70,8 +73,8 @@ add('performance', 'Summarize team work performance for a date range.', performa
 function dispatch(entry, args, auth, source) {
   const { router, path, method, write, tool } = entry;
   const { requestId, id, ...fields } = args;
-  const url = path.replace(':id', id).replace(':date', fields.date);
-  if (path.includes(':date')) delete fields.date;
+  const url = path.replace(':id', id).replace(':employeeId', fields.employeeId).replace(':date', fields.date);
+  for (const k of ['employeeId', 'date']) if (path.includes(`:${k}`)) delete fields[k];
   const req = {
     method, url, originalUrl: url, auth, ip: source.ip, id: source.id, headers: {},
     get: k => k === 'user-agent' ? 'Lishnu HRMS MCP' : undefined,
@@ -111,9 +114,9 @@ export async function workRpc(source, auth, redis) {
   try {
     const value = await dispatch(entry, parsed.data, auth, source);
     if (entry.tool.name === 'report') delete value.data.attendance;
-    if (entry.tool.name === 'my_report') {
-      const { date, report, editable } = value.data;
-      value.data = { date, report, editable };
+    if (['my_report', 'employee_report'].includes(entry.tool.name)) {
+      const { date, report, editable, employee, writtenByEmployee } = value.data;
+      value.data = { date, report, editable, employee, writtenByEmployee };
     }
     return { ...base, result: { content: [{ type: 'text', text: JSON.stringify(value) }] } };
   } catch (e) {

@@ -6,7 +6,7 @@ import { localDate, addDays } from '../src/services/hr/calendar.js';
 const today = localDate(new Date(), 'Asia/Kathmandu');
 
 describe('Tasks, daily reports, reviews and performance', () => {
-  let owner; let lead; let dev; let other; const emp = {};
+  let owner; let lead; let dev; let other; let hr; const emp = {};
   let taskA; let report;
 
   before(async () => {
@@ -19,6 +19,8 @@ describe('Tasks, daily reports, reviews and performance', () => {
     await makeUser(T.id, { email: 'lead@workco.test', roles: ['team_leader', 'employee'], employeeId: emp.lead.id });
     await makeUser(T.id, { email: 'dev@workco.test', roles: ['employee'], employeeId: emp.dev.id });
     await makeUser(T.id, { email: 'other@workco.test', roles: ['employee'], employeeId: emp.other.id });
+    await makeUser(T.id, { email: 'hr@workco.test', roles: ['hr_manager'] });
+    hr = as('workco', (await login('workco', 'hr@workco.test')).token);
     lead = as('workco', (await login('workco', 'lead@workco.test')).token);
     dev = as('workco', (await login('workco', 'dev@workco.test')).token);
     other = as('workco', (await login('workco', 'other@workco.test')).token);
@@ -157,5 +159,59 @@ describe('Tasks, daily reports, reviews and performance', () => {
     const list = (await dev.get('/projects')).body.data;
     assert.equal(list[0].tasks.total, 1);
     assert.equal((await dev.post('/projects').send({ name: 'Nope' })).status, 403);
+  });
+
+  it('an administrator files a report for an employee, and it shows who filed it', async () => {
+    const day = addDays(today, -1);
+    const url = `/work-reports/for/${emp.dev.id}`;
+    const task = (await owner.post('/tasks').send({ title: 'Update the price list', assigneeId: emp.dev.id })).body.data;
+    const foreign = (await owner.post('/tasks').send({ title: 'Someone else', assigneeId: emp.other.id })).body.data;
+    const body = { summary: 'Updated prices', items: [{ taskId: task.id, description: 'New price list', hours: 2, completed: true }], submit: true };
+
+    // Managers, HR and employees cannot, even for people they manage.
+    for (const who of [lead, dev, other, hr]) {
+      assert.equal((await who.get(`${url}?date=${day}`)).status, 403);
+      assert.equal((await who.put(`${url}/${day}`).send(body)).status, 403);
+    }
+    const form = (await owner.get(`${url}?date=${day}`)).body.data;
+    assert.equal(form.employee.id, emp.dev.id);
+    assert.equal(form.editable, true);
+    assert.ok(form.tasks.some((k) => k.id === task.id));
+    assert.equal((await owner.put(`${url}/${day}`).send({ ...body, items: [{ ...body.items[0], taskId: foreign.id }] })).status, 400);
+    assert.equal((await owner.put(`${url}/${addDays(today, 1)}`).send(body)).status, 400);
+    assert.equal((await owner.put(`/work-reports/for/${task.id}/${day}`).send(body)).status, 404);
+
+    let r = await owner.put(`${url}/${day}`).send({ ...body, submit: false });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.data.status, 'DRAFT');
+    r = await owner.put(`${url}/${day}`).send(body);
+    assert.equal(r.body.data.status, 'SUBMITTED');
+    assert.equal(r.body.data.employee.id, emp.dev.id);
+    assert.ok(r.body.data.filedBy.name);
+    assert.equal((await owner.get(`/tasks/${task.id}`)).body.data.status, 'DONE');
+    assert.equal((await dev.get(`/work-reports/mine?date=${day}`)).body.data.report.filedBy.id, r.body.data.filedBy.id);
+    assert.ok((await dev.get('/notifications')).body.data.items.some((n) => n.title.includes('filed your daily report')));
+    // Whoever filed it does not rate it; the manager does.
+    const id = r.body.data.id;
+    assert.equal((await owner.get(`/work-reports/${id}`)).body.data.canReview, false);
+    assert.equal((await owner.post(`/work-reports/${id}/review`).send({ decision: 'APPROVE', rating: 5 })).status, 403);
+    assert.equal((await lead.post(`/work-reports/${id}/review`).send({ decision: 'APPROVE', rating: 4 })).status, 200);
+    assert.equal((await owner.put(`${url}/${day}`).send(body)).status, 409);
+    const log = (await owner.get('/audit-logs?action=work_report.file_for_employee')).body.data;
+    assert.ok(log?.length >= 2, 'audited');
+  });
+
+  it('a report the employee wrote stays theirs, and their draft stays private', async () => {
+    const day = addDays(today, -2);
+    const url = `/work-reports/for/${emp.dev.id}`;
+    assert.equal((await dev.put(`/work-reports/mine/${day}`).send({ summary: 'Private notes' })).status, 200);
+    const form = await owner.get(`${url}?date=${day}`);
+    assert.equal(form.body.data.report, null);
+    assert.equal(form.body.data.editable, false);
+    assert.equal(form.body.data.writtenByEmployee, true);
+    assert.ok(!JSON.stringify(form.body).includes('Private notes'));
+    const r = await owner.put(`${url}/${day}`).send({ summary: 'Replaced', submit: true });
+    assert.equal(r.status, 409);
+    assert.equal((await dev.get(`/work-reports/mine?date=${day}`)).body.data.report.summary, 'Private notes');
   });
 });

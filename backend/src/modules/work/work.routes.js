@@ -6,7 +6,7 @@ import { requirePermission, requireFeature } from '../../middleware/authorize.js
 import { validate } from '../../middleware/common.js';
 import { recordInScope } from '../../services/rbac.service.js';
 import { audit, tenantActor } from '../../services/audit.service.js';
-import { notifyUsers } from '../../services/hr/notify.js';
+import { notifyUsers, userIdForEmployee } from '../../services/hr/notify.js';
 import { localDate, addDays, weekday } from '../../services/hr/calendar.js';
 import {
   TASK_STATUSES, OPEN, PRIORITIES, employeeIdsInScope, wideScopes, loadEmployee, taskAbilities, label, nextTaskNumber, nextTaskSeq, moveTaskTo, refsIn, findTaskByRef,
@@ -869,6 +869,7 @@ function presentReport(r, extra = {}) {
     id: j.id, date: j.reportDate, status: j.status, summary: j.summary, challenges: j.challenges, planNext: j.planNext, hours: Number(j.hours ?? 0),
     submittedAt: j.submittedAt, reviewedAt: j.reviewedAt, rating: j.rating, feedback: j.feedback,
     reviewer: j.reviewer ? { id: j.reviewer.id, name: j.reviewer.fullName } : null,
+    filedBy: j.filer ? { id: j.filer.id, name: j.filer.fullName } : null, // set when an administrator filed it for the employee
     employee: j.employee ? { id: j.employee.id, name: name(j.employee), employeeCode: j.employee.employeeCode } : { id: j.employeeId },
     items: (j.items ?? []).sort((a, b) => a.sortOrder - b.sortOrder).map((i) => ({
       id: i.id, description: i.description, hours: Number(i.hours), progress: i.progress, completed: i.completed,
@@ -880,27 +881,49 @@ function presentReport(r, extra = {}) {
 const reportInclude = () => [
   { model: app.Employee, as: 'employee', attributes: EMP },
   { model: app.User, as: 'reviewer', attributes: ['id', 'fullName'] },
+  { model: app.User, as: 'filer', attributes: ['id', 'fullName'] },
   { model: app.WorkReportItem, as: 'items', include: [{ model: app.Task, as: 'task', attributes: ['id', 'number', 'seq', 'title', 'status', 'progress'], include: [{ model: app.Project, as: 'project', attributes: ['id', 'code'] }] }] },
 ];
 
-/** My report for a date, plus what is needed to fill it in (open tasks, attendance). */
-workReportsRouter.get('/mine', requirePermission('work_reports:create'), validate({ query: z.object({ date: DATE.optional() }).strict() }), asyncHandler(async (req, res) => {
-  const emp = req.auth.principal.employeeId;
-  if (!emp) throw BadRequest('Your login is not linked to an employee record');
+/** The employee an administrator is filing for. Must run after requirePermission('work_reports:manage'). */
+async function employeeToFileFor(req, t) {
+  const e = await loadEmployee(t, req.params.employeeId);
+  if (!e || !recordInScope(req.scopes, req.auth.principal, e)) throw NotFound('Employee');
+  if (e.id === req.auth.principal.employeeId) throw BadRequest('This is your own report. Fill it in under Daily report');
+  return e;
+}
+/** An administrator only changes reports an administrator filed; what the employee wrote stays theirs. */
+const writtenByEmployee = (r) => !!r && !r.filedBy;
+const OPEN_REPORT = ['DRAFT', 'CHANGES_REQUESTED'];
+
+/** A report for a date, plus what is needed to fill it in (open tasks, attendance). */
+async function reportForm(req, res, { forEmployee = false } = {}) {
+  const own = req.auth.principal.employeeId;
+  if (!forEmployee && !own) throw BadRequest('Your login is not linked to an employee record');
   const date = req.query.date ?? today(req);
   const out = await req.tx(async (t) => {
-    const r = await app.WorkReport.findOne({ where: { employeeId: emp, reportDate: date }, include: reportInclude(), transaction: t });
+    const person = forEmployee ? await employeeToFileFor(req, t) : null;
+    const emp = person?.id ?? own;
+    let r = await app.WorkReport.findOne({ where: { employeeId: emp, reportDate: date }, include: reportInclude(), transaction: t });
     const tasks = await app.Task.findAll({ where: { deletedAt: null, assigneeId: emp, [Op.or]: [{ status: OPEN }, { completedAt: { [Op.gte]: new Date(Date.now() - 2 * 86_400_000) } }] }, include: [{ model: app.Project, as: 'project', attributes: ['id', 'name', 'color'] }], order: [['dueOn', 'ASC NULLS LAST']], transaction: t });
     const att = await app.AttendanceRecord.findOne({ where: { employeeId: emp, workDate: date }, attributes: ['status', 'clockIn', 'clockOut', 'workedMinutes', 'lateMinutes'], transaction: t });
     const recent = await app.WorkReport.findAll({ where: { employeeId: emp, reportDate: { [Op.lt]: date } }, attributes: ['id', 'reportDate', 'status', 'rating', 'feedback', 'hours', 'reviewedAt'], order: [['reportDate', 'DESC']], limit: 10, transaction: t });
+    // A draft the employee is writing is private: say that it exists, not what it says.
+    const theirs = forEmployee && writtenByEmployee(r);
+    const editable = !theirs && (!r || OPEN_REPORT.includes(r.status));
+    if (theirs && r.status === 'DRAFT') r = null;
     return {
-      date, report: r ? presentReport(r) : null, editable: !r || ['DRAFT', 'CHANGES_REQUESTED'].includes(r.status),
+      date, report: r ? presentReport(r) : null, editable,
+      ...(forEmployee && { employee: { id: person.id, name: name(person), employeeCode: person.employeeCode }, writtenByEmployee: theirs }),
       tasks: tasks.map((k) => presentTask(k)), attendance: att,
       recent: recent.map((x) => ({ id: x.id, date: x.reportDate, status: x.status, rating: x.rating, feedback: x.feedback, hours: Number(x.hours) })),
     };
   });
   return ok(res, out);
-}));
+}
+const reportDay = { query: z.object({ date: DATE.optional() }).strict() };
+workReportsRouter.get('/mine', requirePermission('work_reports:create'), validate(reportDay), asyncHandler((req, res) => reportForm(req, res)));
+workReportsRouter.get('/for/:employeeId', requirePermission('work_reports:manage'), validate({ params: z.object({ employeeId: z.string().uuid() }), ...reportDay }), asyncHandler((req, res) => reportForm(req, res, { forEmployee: true })));
 
 /** AI review of daily reports: on/off for the company. */
 workReportsRouter.get('/ai-review', requirePermission('work_reports:approve'), asyncHandler(async (req, res) => {
@@ -964,9 +987,9 @@ const reportBody = z.object({
   submit: z.boolean().default(false),
 }).strict();
 
-workReportsRouter.put('/mine/:date', requirePermission('work_reports:create'), validate({ params: z.object({ date: DATE }), body: reportBody }), asyncHandler(async (req, res) => {
-  const emp = req.auth.principal.employeeId;
-  if (!emp) throw BadRequest('Your login is not linked to an employee record');
+async function saveReport(req, res, { forEmployee = false } = {}) {
+  const own = req.auth.principal.employeeId;
+  if (!forEmployee && !own) throw BadRequest('Your login is not linked to an employee record');
   const { date } = req.params;
   const td = today(req);
   if (date > td) throw BadRequest('You cannot write a report for a future date');
@@ -978,15 +1001,17 @@ workReportsRouter.put('/mine/:date', requirePermission('work_reports:create'), v
   if (b.submit && !b.items.length && !b.summary) throw BadRequest('Add the work you did before submitting', [{ path: 'summary', message: 'Describe what you completed, or add tasks' }]);
 
   const report = await req.tx(async (t) => {
+    const emp = forEmployee ? (await employeeToFileFor(req, t)).id : own;
     let r = await app.WorkReport.findOne({ where: { employeeId: emp, reportDate: date }, transaction: t });
-    if (r && !['DRAFT', 'CHANGES_REQUESTED'].includes(r.status)) throw Conflict(r.status === 'APPROVED' ? 'This report has been approved and is locked' : 'This report is waiting for review. It can be changed if your manager asks for changes.', 'REPORT_LOCKED');
+    if (forEmployee && writtenByEmployee(r)) throw Conflict('The employee has already written this report. Only they can change it.', 'EMPLOYEE_REPORT');
+    if (r && !OPEN_REPORT.includes(r.status)) throw Conflict(r.status === 'APPROVED' ? 'This report has been approved and is locked' : 'This report is waiting for review. It can be changed if your manager asks for changes.', 'REPORT_LOCKED');
     const taskIds = b.items.map((i) => i.taskId).filter(Boolean);
     const tasks = taskIds.length ? await app.Task.findAll({ where: { id: taskIds, deletedAt: null }, transaction: t }) : [];
     for (const id of taskIds) {
       const k = tasks.find((x) => x.id === id);
-      if (!k || k.assigneeId !== emp) throw BadRequest('You can only report on tasks assigned to you', [{ path: 'items', message: 'Unknown task' }]);
+      if (!k || k.assigneeId !== emp) throw BadRequest(forEmployee ? 'The report can only include tasks assigned to this employee' : 'You can only report on tasks assigned to you', [{ path: 'items', message: 'Unknown task' }]);
     }
-    const fields = { summary: b.summary ?? null, challenges: b.challenges ?? null, planNext: b.planNext ?? null, hours };
+    const fields = { summary: b.summary ?? null, challenges: b.challenges ?? null, planNext: b.planNext ?? null, hours, filedBy: forEmployee ? req.auth.userId : null };
     const wasResubmit = r?.status === 'CHANGES_REQUESTED';
     if (!r) r = await app.WorkReport.create({ tenantId: req.auth.tenantId, employeeId: emp, reportDate: date, status: 'DRAFT', ...fields }, { transaction: t });
     else await r.update(fields, { transaction: t });
@@ -1015,12 +1040,17 @@ workReportsRouter.put('/mine/:date', requirePermission('work_reports:create'), v
       const employee = await loadEmployee(t, emp);
       const reviewers = (await reviewerUserIds(t, employee)).filter((u) => u !== req.auth.userId);
       await notifyUsers(t, reviewers, { type: 'work_report', title: `${wasResubmit ? 'Updated daily report' : 'Daily report'} from ${name(employee)} (${date})`, body: (b.summary || b.items.map((i) => i.description).join('; ')).slice(0, 200), link: `/work-reports/${r.id}` });
+      const self = forEmployee ? await userIdForEmployee(t, emp) : null;
+      if (self) await notifyUsers(t, [self], { type: 'work_report', title: `${req.auth.user.fullName} filed your daily report for ${date}`, body: (b.summary || b.items.map((i) => i.description).join('; ')).slice(0, 200), link: `/my-work/report?date=${date}` });
     }
+    if (forEmployee) await audit({ transaction: t, tenantId: req.auth.tenantId, actor: tenantActor(req), action: 'work_report.file_for_employee', entityType: 'work_report', entityId: r.id, after: { employeeId: emp, date, hours, submitted: b.submit }, req });
     return app.WorkReport.findByPk(r.id, { include: reportInclude(), transaction: t });
   });
   if (b.submit) await queueReportReview({ tenantId: req.auth.tenantId, reportId: report.id, timezone: req.auth.ctx.tenant.timezone });
   return ok(res, presentReport(report));
-}));
+}
+workReportsRouter.put('/mine/:date', requirePermission('work_reports:create'), validate({ params: z.object({ date: DATE }), body: reportBody }), asyncHandler((req, res) => saveReport(req, res)));
+workReportsRouter.put('/for/:employeeId/:date', requirePermission('work_reports:manage'), validate({ params: z.object({ employeeId: z.string().uuid(), date: DATE }), body: reportBody }), asyncHandler((req, res) => saveReport(req, res, { forEmployee: true })));
 
 /** Team reports (drafts are private to their author). */
 workReportsRouter.get('/', requirePermission('work_reports:view'), validate({
@@ -1066,7 +1096,8 @@ async function loadReport(req, t) {
   const own = r.employeeId === req.auth.principal.employeeId;
   const viewScopes = req.auth.grants.get('work_reports:view')?.scopes ?? [];
   if (!own && (r.status === 'DRAFT' || !recordInScope(viewScopes, req.auth.principal, r.employee))) throw NotFound('Report');
-  const canReview = !own && r.status !== 'DRAFT' && recordInScope(wideScopes(req.auth.grants.get('work_reports:approve')?.scopes ?? []), req.auth.principal, r.employee);
+  // Whoever filed a report for someone does not also rate it.
+  const canReview = !own && r.filedBy !== req.auth.userId && r.status !== 'DRAFT' && recordInScope(wideScopes(req.auth.grants.get('work_reports:approve')?.scopes ?? []), req.auth.principal, r.employee);
   return { r, own, canReview };
 }
 

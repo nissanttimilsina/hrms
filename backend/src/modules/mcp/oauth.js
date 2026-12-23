@@ -87,7 +87,7 @@ export function routes(router, { redis, session, connect, signedIn, read, work, 
     const ticket = await save('consent', { managing, choose, client: q.client_id, challenge: q.code_challenge, state: q.state, redirect }, 300);
     res.cookie('mcp_consent', digest(ticket), { path: root, secure: true, httpOnly: true, sameSite: 'strict', maxAge: 300000 });
     res.set('Content-Security-Policy', `default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' ${new URL(redirect).origin}`);
-    const manageText = `Allow ${name} to read team performance and reports, create and edit projects, assign, comment on and review tasks, link pull requests, replace and submit your reports and review team reports. Changes are audited and can notify colleagues. This applies within your HRMS permissions`;
+    const manageText = `Allow ${name} to read team performance and reports, create and edit projects, assign, comment on and review tasks, link pull requests, replace and submit your reports, file reports for employees if you are an administrator, and review team reports. Changes are audited and can notify colleagues. This applies within your HRMS permissions`;
     const readText = `Allow ${name} to read task titles, assignees, deadlines, statuses and progress visible to your current account`;
     const buttons = choose
       ? '<button name="decision" value="manage">Allow work management</button> <button name="decision" value="allow">Allow read-only access</button>'

@@ -344,7 +344,7 @@ export function defineModels(sequelize) {
   GithubRepo.belongsTo(Project, { foreignKey: 'projectId', as: 'project' });
   const WorkReport = sequelize.define('WorkReport', {
     id, tenantId, employeeId: U, reportDate: DataTypes.DATEONLY, summary: T, challenges: T, planNext: T, hours: DataTypes.DECIMAL(5, 2),
-    status: S, submittedAt: D, reviewerId: U, reviewedAt: D, rating: I, feedback: T,
+    status: S, submittedAt: D, reviewerId: U, reviewedAt: D, rating: I, feedback: T, filedBy: U,
   }, opts('work_reports'));
   const WorkReportItem = sequelize.define('WorkReportItem', {
     id, tenantId, reportId: U, taskId: U, description: T, hours: DataTypes.DECIMAL(5, 2), progress: I, completed: B, sortOrder: I,
@@ -360,6 +360,7 @@ export function defineModels(sequelize) {
   Project.belongsTo(Employee, { foreignKey: 'leadEmployeeId', as: 'lead' });
   WorkReport.belongsTo(Employee, { foreignKey: 'employeeId', as: 'employee' });
   WorkReport.belongsTo(User, { foreignKey: 'reviewerId', as: 'reviewer' });
+  WorkReport.belongsTo(User, { foreignKey: 'filedBy', as: 'filer' });
   WorkReport.hasMany(WorkReportItem, { foreignKey: 'reportId', as: 'items' });
   WorkReportItem.belongsTo(Task, { foreignKey: 'taskId', as: 'task' });
 
