@@ -22,9 +22,10 @@ if [[ "${1:-}" != "--no-build" ]]; then docker compose build --pull; fi
 docker compose up -d --remove-orphans
 echo "==> Waiting for the API to become healthy"
 for i in $(seq 1 60); do
-  if docker compose ps api --format json | jq -se 'flatten | all(.Health == "healthy")' >/dev/null 2>&1; then break; fi
+  if docker compose ps api --format json | jq -se 'flatten | length > 0 and all(.Health == "healthy")' >/dev/null 2>&1; then break; fi
   sleep 2
 done
 docker compose ps
-curl -fsS --resolve "$MARKETING_HOST:443:127.0.0.1" "https://$MARKETING_HOST/api/v1/public/features" -o /dev/null && echo "==> https://$MARKETING_HOST is serving" || { echo "!! Public check failed: docker compose logs --tail=100 api web"; exit 1; }
+# The web container starts after the API, so nginx may answer 502 for a few seconds.
+curl -fsS --retry 30 --retry-delay 2 --retry-all-errors --resolve "$MARKETING_HOST:443:127.0.0.1" "https://$MARKETING_HOST/api/v1/public/features" -o /dev/null && echo "==> https://$MARKETING_HOST is serving" || { echo "!! Public check failed: docker compose logs --tail=100 api web"; exit 1; }
 echo "$IMAGE_TAG" >> /etc/hrms/deploy-history 2>/dev/null || true
