@@ -55,13 +55,61 @@ export async function setManagerMode(t, tenantId, mode) {
 
 const notConfigured = () => new AppError(503, 'AI_NOT_CONFIGURED', 'The AI is not set up on this server yet. Add an AI key on the server first.');
 
+/** Pull the JSON object out of a model answer (some models wrap it in code fences or add a sentence). */
+export function readJson(raw) {
+  const text = String(raw ?? '').replace(/^```(?:json)?|```$/gm, '').trim();
+  try { return JSON.parse(text); } catch { /* try the outermost object below */ }
+  const a = text.indexOf('{'); const b = text.lastIndexOf('}');
+  if (a >= 0 && b > a) { try { return JSON.parse(text.slice(a, b + 1)); } catch { /* unreadable */ } }
+  return null;
+}
+
+// 413 = this one request is over the plan's limit (a 429 is the per-minute limit being used up: waiting helps).
+const tooBig = (status, text) => status === 413 || (status !== 429 && /too large|context.?length|maximum context/i.test(text));
+
 async function askJson(system, user, { fetchImpl = fetch, maxTokens = 4000 } = {}) {
-  const res = await aiChat({ temperature: 0.2, max_tokens: maxTokens, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }, { fetchImpl, timeout: 90_000 });
+  // `user` is the prompt, or a function of a character budget so it can be made shorter when the provider says
+  // the request is too large.
+  let budget = contextBudget();
+  let jsonMode = true;
+  const ask = () => aiChat({
+    temperature: 0.2, max_tokens: maxTokens, ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+    messages: [{ role: 'system', content: system }, { role: 'user', content: typeof user === 'function' ? user(budget) : user }],
+  }, { fetchImpl, timeout: 90_000 });
+  let res = await ask();
+  let errText = '';
   if (!res.ok) {
+    errText = await res.text().catch(() => '');
+    if (tooBig(res.status, errText) && (typeof user === 'function' || maxTokens > 2000)) {
+      logger.warn({ status: res.status, body: errText.slice(0, 300) }, 'AI request too large; retrying smaller');
+      budget = Math.floor(budget / 2);
+      maxTokens = Math.min(maxTokens, 2000);
+      res = await ask();
+      errText = res.ok ? '' : await res.text().catch(() => '');
+    }
+  }
+  if (!res.ok) {
+    // Some providers (Groq with gpt-oss) reject an answer that is not strict JSON, or do not support JSON mode:
+    // ask again without it and read the JSON out of the plain answer.
+    if (res.status === 400 && !tooBig(res.status, errText)) {
+      logger.warn({ status: res.status, body: errText.slice(0, 300) }, 'AI JSON mode failed; retrying without it');
+      jsonMode = false;
+      res = await ask();
+      errText = res.ok ? '' : await res.text().catch(() => '');
+    }
+  }
+  if (!res.ok) {
+    logger.warn({ status: res.status, body: errText.slice(0, 300) }, 'AI manager provider error');
+    if (tooBig(res.status, errText)) throw new AppError(429, 'AI_UNAVAILABLE', 'The team data is too big for the AI service limit right now. Try again in a minute.');
     throw new AppError(res.status === 429 ? 429 : 502, 'AI_UNAVAILABLE', res.status === 429 ? 'The AI service is busy (free limit reached). Try again in a minute.' : 'The AI service did not answer. Try again.');
   }
   const raw = (await res.json()).choices?.[0]?.message?.content ?? '';
-  try { return JSON.parse(raw.replace(/^```(?:json)?|```$/g, '').trim()); } catch { throw new AppError(502, 'AI_UNAVAILABLE', 'The AI gave an answer that could not be read. Try again.'); }
+  const out = readJson(raw);
+  if (!out) {
+    logger.warn({ length: raw.length }, 'AI manager answer was not JSON');
+    throw new AppError(502, 'AI_UNAVAILABLE', 'The AI gave an answer that could not be read. Try again.');
+  }
+  return out;
 }
 
 // =========================================================================== the team's work, as the AI sees it
@@ -147,7 +195,14 @@ export async function teamContext(t, { tz = 'Asia/Kathmandu', now = new Date() }
   return { date, yesterday: summary.yesterday, people, tasks, projects: summary.projects };
 }
 
-function contextText(c) {
+/*
+ * Free AI plans cap the tokens per request (Groq free tier: 8,000 tokens per minute, prompt plus max_tokens), so the
+ * prompt is kept to a character budget: people and projects always fit, open tasks are listed most urgent first
+ * until the budget runs out. AI_CONTEXT_CHARS raises it on a paid plan.
+ */
+const contextBudget = () => Math.max(4000, Number(process.env.AI_CONTEXT_CHARS) || 12_000);
+
+function contextText(c, budget = contextBudget()) {
   const lines = [`Today: ${c.date}. Last working day: ${c.yesterday}.`, '', 'PEOPLE'];
   for (const p of c.people) {
     lines.push(`${p.ref} ${p.name}${p.designation ? ` (${p.designation})` : ''}: ${p.day === 'WORKING' ? 'at work today' : `NOT at work today (${p.day.toLowerCase().replace('_', ' ')})`}; ${p.openTasks} open tasks, ${p.workHoursLeft} h of work left${p.overdue ? `, ${p.overdue} overdue` : ''}${p.blocked ? `, ${p.blocked} blocked` : ''}; finished ${p.finishedYesterday} on the last working day${p.reportYesterday === false ? '; no daily report' : ''}${p.github ? `; GitHub: ${p.github.commits} commits, ${p.github.prs} pull request events` : ''}`);
@@ -157,10 +212,14 @@ function contextText(c) {
     lines.push(`${p.name}: ${p.percent}% done, ${p.remaining} of ${p.total} left, deadline ${p.endsOn ?? 'none'}, finishing ${p.perDay} tasks a day${p.needPerDay != null ? `, needs ${p.needPerDay} a day` : ''}${p.projectedFinish ? `, expected finish ${p.projectedFinish}` : ''}, ${p.onTrack === false ? 'BEHIND' : p.onTrack ? 'on track' : 'no deadline'}${p.overdue ? `, ${p.overdue} overdue tasks` : ''}`);
   }
   lines.push('', 'OPEN TASKS');
+  let used = lines.join('\n').length;
+  let listed = 0;
   for (const k of c.tasks.slice(0, 120)) {
-    lines.push(`${k.key} "${k.title.slice(0, 120)}"${k.project ? ` [${k.project}]` : ''} -> ${k.assignee}; ${k.status} ${k.progress}%; ${k.priority.toLowerCase()}; due ${k.dueOn ?? 'none'}${k.estimateHours != null ? `; estimate ${k.estimateHours} h` : ''}${k.blockedReason ? `; blocked: ${k.blockedReason.slice(0, 160)}` : ''}${k.waitsFor.length ? `; waits for ${k.waitsFor.join(', ')}` : ''}; last change ${k.daysSinceChange} days ago`);
+    const line = (`${k.key} "${k.title.slice(0, 120)}"${k.project ? ` [${k.project}]` : ''} -> ${k.assignee}; ${k.status} ${k.progress}%; ${k.priority.toLowerCase()}; due ${k.dueOn ?? 'none'}${k.estimateHours != null ? `; estimate ${k.estimateHours} h` : ''}${k.blockedReason ? `; blocked: ${k.blockedReason.slice(0, 160)}` : ''}${k.waitsFor.length ? `; waits for ${k.waitsFor.join(', ')}` : ''}; last change ${k.daysSinceChange} days ago`);
+    if (listed && used + line.length + 1 > budget) break;
+    lines.push(line); used += line.length + 1; listed += 1;
   }
-  if (c.tasks.length > 120) lines.push(`(${c.tasks.length - 120} more open tasks not listed)`);
+  if (c.tasks.length > listed) lines.push(`(${c.tasks.length - listed} more open tasks not listed; do not act on them)`);
   return lines.join('\n');
 }
 
@@ -300,7 +359,7 @@ export async function runManager(tenantId, { tz = 'Asia/Kathmandu', now = new Da
   if (!prep.c.tasks.length) {
     return withTenant(tenantId, (t) => store(t, tenantId, prep.c.date, slot, createdBy, { mode: prep.m, headline: 'There is no open work to manage.', risks: [], actions: [], at: now.toISOString() }));
   }
-  const out = await askJson(MANAGER_SYSTEM, contextText(prep.c), { fetchImpl });
+  const out = await askJson(MANAGER_SYSTEM, (budget) => contextText(prep.c, budget), { fetchImpl, maxTokens: 2500 });
   const actions = checkActions(prep.c, out.actions, { changedToday: prep.done });
   return withTenant(tenantId, async (t) => {
     for (const a of actions) {
@@ -396,7 +455,7 @@ export async function planProject(tenantId, { projectId, goal, actor, allowedIds
     const c = await teamContext(t, { tz, now });
     const people = c.people.filter((x) => !allowedIds || allowedIds.includes(x.id));
     if (!people.length) throw BadRequest('There is nobody you can assign tasks to yet');
-    const existing = await app.Task.findAll({ where: { projectId: p.id, deletedAt: null, status: { [Op.ne]: 'CANCELLED' } }, attributes: ['title', 'status'], order: [['seq', 'ASC NULLS LAST']], limit: 150, transaction: t });
+    const existing = await app.Task.findAll({ where: { projectId: p.id, deletedAt: null, status: { [Op.ne]: 'CANCELLED' } }, attributes: ['title', 'status'], order: [['seq', 'ASC NULLS LAST']], limit: 80, transaction: t });
     const health = await projectHealth(t, p, { tz, now });
     return { p, c, people, existing, health };
   });
@@ -405,9 +464,9 @@ export async function planProject(tenantId, { projectId, goal, actor, allowedIds
     `Today: ${c.date}. Project: ${p.name}${p.description ? ` - ${p.description.slice(0, 800)}` : ''}. Deadline: ${p.endsOn ?? 'none'}. ${prep.health.total ? `${prep.health.percent}% done, ${prep.health.remaining} tasks open.` : 'No tasks yet.'}`,
     '', `GOAL FROM THE MANAGER:\n${goal}`, '', 'TEAM',
     ...people.map((x) => `${x.ref} ${x.name}${x.designation ? ` (${x.designation})` : ''}: ${x.day === 'WORKING' ? 'at work today' : 'not at work today'}; ${x.workHoursLeft} h of work already`),
-    '', prep.existing.length ? `TASKS THE PROJECT ALREADY HAS:\n${prep.existing.map((k) => `- ${k.title} (${k.status})`).join('\n')}` : 'The project has no tasks yet.',
+    '', prep.existing.length ? `TASKS THE PROJECT ALREADY HAS:\n${prep.existing.map((k) => `- ${k.title.slice(0, 100)} (${k.status})`).join('\n')}` : 'The project has no tasks yet.',
   ].join('\n');
-  const out = await askJson(PLAN_SYSTEM, user, { fetchImpl, maxTokens: 8000 });
+  const out = await askJson(PLAN_SYSTEM, user, { fetchImpl, maxTokens: 4500 });
   const raw = (Array.isArray(out.tasks) ? out.tasks : []).slice(0, 25);
   const byRef = new Map(people.map((x) => [x.ref.toUpperCase(), x]));
   const fallback = [...people].filter((x) => x.day === 'WORKING').sort((a, b) => a.workHoursLeft - b.workHoursLeft)[0] ?? people[0];
