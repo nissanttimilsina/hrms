@@ -25,7 +25,7 @@ test('OAuth consent, PKCE, token rotation and protected RPC', async () => {
   const router = { get: (p, f) => handlers.set('GET ' + p, f), post: (p, f) => handlers.set('POST ' + p, f), all() {} };
   const redis = { get: k => db.get(k) ?? null, set: (k, v) => db.set(k, v),
     call(cmd, k) { assert.equal(cmd, 'GETDEL'); const v = this.get(k); db.delete(k); return v; } };
-  routes(router, { redis, work: async (_, u) => ({ managed: u.work }), session: c => c === 'test-only' && { userId: 'A' }, read: u => { assert.equal(u.userId, 'A'); return sample; } });
+  routes(router, { redis, work: async (_, u) => ({ managed: u.work }), session: async c => c === 'test-only' && { userId: 'A' }, connect: async ({ userId }) => ({ userId }), signedIn: async () => true, read: u => { assert.equal(u.userId, 'A'); return sample; } });
   async function request(path, body, headers = {}, method = 'POST') {
     const res = { statusCode: 200, set() { return this; }, type() { return this; }, status(n) { this.statusCode = n; return this; },
       json(v) { this.value = v; }, send(v) { this.value = v; }, sendStatus(n) { this.statusCode = n; },
@@ -100,7 +100,7 @@ function harness(opts = {}) {
   const router = { get: (p, f) => handlers.set('GET ' + p, f), post: (p, f) => handlers.set('POST ' + p, f), all() {} };
   const redis = { get: k => db.get(k) ?? null, set: (k, v) => db.set(k, v),
     call(cmd, k) { assert.equal(cmd, 'GETDEL'); const v = this.get(k); db.delete(k); return v; } };
-  routes(router, { redis, work, session: c => c === 'test-only' && { userId: 'A' }, read: () => sample });
+  routes(router, { redis, work, session: async c => c === 'test-only' && { userId: 'A' }, connect: async ({ userId }) => ({ userId }), signedIn: async () => true, read: () => sample });
   async function request(path, body, headers = {}, method = 'POST') {
     const res = { statusCode: 200, headers: {}, set(k, v) { this.headers[k] = v; return this; }, type() { return this; },
       status(n) { this.statusCode = n; return this; }, json(v) { this.value = v; }, send(v) { this.value = v; },

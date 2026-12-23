@@ -5,6 +5,9 @@ import { randomToken, sha256 } from '../src/utils/crypto.js';
 
 const refresh = (slug, cookie) =>
   api().post('/api/v1/auth/refresh').set('Host', host(slug)).set('Cookie', cookie).set('X-Requested-With', 'XMLHttpRequest');
+/** Pretend the token was rotated a minute ago, outside the grace period for lost replies. */
+const ageRotation = (cookie) => db.sys.AuthSession.update(
+  { revokedAt: new Date(Date.now() - 60_000) }, { where: { tokenHash: sha256(decodeURIComponent(cookie.split('=')[1])) } });
 const cookieOf = (res) => res.headers['set-cookie'].find((c) => c.startsWith('hrms_rt=')).split(';')[0];
 
 describe('Authentication', () => {
@@ -74,6 +77,7 @@ describe('Authentication', () => {
     const r1 = await refresh('acme', c0);
     const c1 = cookieOf(r1);
     const access1 = r1.body.data.accessToken;
+    await ageRotation(c0);
 
     const replay = await refresh('acme', c0); // attacker replays the old token
     assert.equal(replay.status, 401);
@@ -84,6 +88,35 @@ describe('Authentication', () => {
     const me = await as('acme', access1).get('/auth/me');
     assert.equal(me.status, 401);
     assert.equal(me.body.error.code, 'SESSION_REVOKED');
+  });
+
+  it('a reload that loses the refresh reply does not sign the person out', async () => {
+    const { cookie: c0 } = await login('acme', T.ownerEmail);
+    const lost = cookieOf(await refresh('acme', c0)); // the browser never stored this one
+    const retry = await refresh('acme', c0);
+    assert.equal(retry.status, 200);
+    assert.equal((await as('acme', retry.body.data.accessToken).get('/auth/me')).status, 200);
+    assert.equal((await refresh('acme', cookieOf(retry))).status, 200);
+
+    // The lost token was replaced as well: using it later is still treated as theft.
+    await ageRotation(lost);
+    assert.equal((await refresh('acme', lost)).body.error.code, 'TOKEN_REUSED');
+  });
+
+  it('repeating a rotated token does not extend its grace period', async () => {
+    const { cookie: c0 } = await login('acme', T.ownerEmail);
+    await refresh('acme', c0);
+    const where = { tokenHash: sha256(decodeURIComponent(c0.split('=')[1])) };
+    const first = (await db.sys.AuthSession.findOne({ where })).revokedAt.getTime();
+    assert.equal((await refresh('acme', c0)).status, 200);
+    assert.equal((await db.sys.AuthSession.findOne({ where })).revokedAt.getTime(), first);
+  });
+
+  it('a rotated token does not bring back a session that was signed out', async () => {
+    const { cookie: c0 } = await login('acme', T.ownerEmail);
+    const r1 = await refresh('acme', c0);
+    assert.equal((await as('acme', r1.body.data.accessToken).post('/auth/logout')).status, 200);
+    assert.equal((await refresh('acme', c0)).status, 401);
   });
 
   it('logout immediately invalidates the access token and refresh token', async () => {

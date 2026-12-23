@@ -18,12 +18,15 @@ import * as mfa from './mfa.service.js';
  *  - Refresh token: 256-bit opaque random string, stored only as sha256 in
  *    auth_sessions. Every refresh ROTATES it (old row revoked 'rotated', new row
  *    in the same family). Presenting an already-rotated token is treated as
- *    theft: the whole family is revoked (reuse detection).
+ *    theft: the whole family is revoked (reuse detection). The exception is a
+ *    replay within ROTATION_GRACE_MS: a reload or a dropped connection can lose
+ *    the reply that carried the new cookie, and the browser then repeats the old one.
  *  - Logout / revocation marks the family revoked in DB and in Redis so that
  *    still-valid access tokens of that family are rejected immediately.
  */
 
 const INVALID = () => Unauthorized('Invalid email or password', 'INVALID_CREDENTIALS');
+const ROTATION_GRACE_MS = 30_000;
 const revokedKey = (sid) => `revoked:sid:${sid}`;
 
 // --------------------------------------------------------------------------- tokens
@@ -49,12 +52,12 @@ export async function isSessionRevoked(familyId) {
   return (await cache.get(revokedKey(familyId))) === true;
 }
 
-async function createSession({ subjectType, userId, tenantId = null, familyId = uuid(), req, transaction }) {
+async function createSession({ subjectType, userId, tenantId = null, familyId = uuid(), req, userAgent = req?.get?.('user-agent'), ttlMs = env.REFRESH_TOKEN_TTL_DAYS * 86_400_000, transaction }) {
   const refreshToken = randomToken(32);
   const session = await sys.AuthSession.create({
     subjectType, userId, tenantId, familyId, tokenHash: sha256(refreshToken),
-    expiresAt: new Date(Date.now() + env.REFRESH_TOKEN_TTL_DAYS * 86_400_000),
-    userAgent: req?.get?.('user-agent')?.slice(0, 500), ip: req?.ip,
+    expiresAt: new Date(Date.now() + ttlMs),
+    userAgent: userAgent?.slice(0, 500), ip: req?.ip,
   }, { transaction });
   return {
     session,
@@ -64,6 +67,17 @@ async function createSession({ subjectType, userId, tenantId = null, familyId = 
       expiresIn: env.ACCESS_TOKEN_TTL_SECONDS,
     },
   };
+}
+
+/**
+ * A connected app gets its own session, so signing out of the browser that approved it does not
+ * disconnect it. It is listed with the person's devices and ends like any other session: sign out
+ * of that device, sign out everywhere, a password change or a disabled account.
+ */
+export async function createAppSession({ userId, tenantId, name, ttlMs, req }) {
+  // The refresh token is dropped here on purpose: nobody can use this session to sign in.
+  const { session } = await createSession({ subjectType: 'TENANT', userId, tenantId, userAgent: name, ttlMs, req });
+  return { userId, tenantId, familyId: session.familyId };
 }
 
 // --------------------------------------------------------------------------- login
@@ -156,13 +170,18 @@ export async function rotateRefreshToken(refreshToken, { req, subjectType, tenan
       return { error: 'INVALID_REFRESH' };
     }
     if (current.revokedAt) {
-      if (current.revokeReason === 'rotated') {
+      if (current.revokeReason !== 'rotated') return { error: 'INVALID_REFRESH' };
+      const live = Date.now() - current.revokedAt.getTime() < ROTATION_GRACE_MS && await sys.AuthSession.count({
+        where: { familyId: current.familyId, revokedAt: null, expiresAt: { [Op.gt]: new Date() } }, transaction,
+      });
+      if (!live) {
         // A rotated token was replayed => assume theft, kill the whole family.
         await revokeFamilyInTx(current.familyId, 'reuse_detected', transaction);
         await audit({ transaction, tenantId: current.tenantId, actor: { type: 'SYSTEM' }, action: 'auth.refresh_reuse_detected', entityType: 'session', entityId: current.familyId, req });
         return { error: 'TOKEN_REUSED', familyId: current.familyId };
       }
-      return { error: 'INVALID_REFRESH' };
+      // The lost token counts as rotated too, so a second holder of the family is still caught.
+      await revokeFamilyInTx(current.familyId, 'rotated', transaction);
     }
     if (current.expiresAt < new Date()) return { error: 'INVALID_REFRESH' };
 
@@ -179,7 +198,8 @@ export async function rotateRefreshToken(refreshToken, { req, subjectType, tenan
     const next = await createSession({
       subjectType, userId: current.userId, tenantId: current.tenantId, familyId: current.familyId, req, transaction,
     });
-    await current.update({ revokedAt: new Date(), revokeReason: 'rotated', replacedById: next.session.id, lastUsedAt: new Date() }, { transaction });
+    // On a repeat keep the first rotation time, or repeats could extend the grace period forever.
+    await current.update({ revokedAt: current.revokedAt ?? new Date(), revokeReason: 'rotated', replacedById: next.session.id, lastUsedAt: new Date() }, { transaction });
     return { tokens: next.tokens };
   });
 

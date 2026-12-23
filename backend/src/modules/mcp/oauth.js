@@ -1,4 +1,5 @@
 import { randomBytes, createHash } from 'node:crypto';
+import { AccessDenied, SessionEnded } from './errors.js';
 import { rpc } from './rpc.js';
 
 const origin = 'https://lishnu.hrms.lishnutech.com';
@@ -16,7 +17,9 @@ const appName = uri => claude.includes(uri) ? 'Claude' : 'ChatGPT';
 // Clients registered before Claude support stored a single redirect.
 const registered = client => client?.redirects ?? (client?.redirect ? [client.redirect] : []);
 
-export function routes(router, { redis, session, read, work, callback }) {
+const LIFETIME_MS = 7 * 86400000;
+
+export function routes(router, { redis, session, connect, signedIn, read, work, callback, onError = () => {} }) {
   const manage = 'hrms.manage';
   const scopes = work ? [scope, manage] : [scope];
   const redirect = callback || chatgpt;
@@ -38,9 +41,16 @@ export function routes(router, { redis, session, read, work, callback }) {
   const wrap = fn => async (req, res) => {
     res.set('Cache-Control', 'no-store');
     if (req.hostname !== new URL(origin).hostname) return res.sendStatus(404);
-    try { return await fn(req, res); } catch { return res.status(503).json({ error: 'temporarily_unavailable' }); }
+    try { return await fn(req, res); } catch (err) {
+      if (err instanceof AccessDenied) return res.status(403).json({ error: 'access_denied', error_description: err.message });
+      onError(err, req);
+      return res.status(503).json({ error: 'temporarily_unavailable' });
+    }
   };
   const metadata = origin + '/.well-known/oauth-protected-resource/api/v1/mcp';
+  // Clients reconnect on 401. Any other status makes them retry a connection that cannot recover.
+  const unauthorized = (res, error = '') =>
+    res.set('WWW-Authenticate', `Bearer ${error}resource_metadata="${metadata}", scope="${scope}"`).sendStatus(401);
   for (const path of ['/.well-known/oauth-protected-resource', new URL(metadata).pathname]) {
     router.get(path, wrap((_, res) => res.json({ resource, authorization_servers: [origin],
       bearer_methods_supported: ['header'], scopes_supported: scopes })));
@@ -83,7 +93,7 @@ export function routes(router, { redis, session, read, work, callback }) {
       ? '<button name="decision" value="manage">Allow work management</button> <button name="decision" value="allow">Allow read-only access</button>'
       : `<button name="decision" value="allow">Allow ${managing ? 'work management' : 'read-only access'}</button>`;
     return res.type('html').send(`<!doctype html><title>Lishnu HRMS</title><h1>Connect ${choose ? 'Lishnu HRMS' : managing ? 'all accessible HRMS projects' : 'MeroJodi'} to ${name}?</h1>
-      <p>Sign in to Lishnu HRMS in another tab first. ${choose ? `Work management: ${manageText}. Read-only: ${readText} in MeroJodi. Either choice lasts` : managing ? manageText : readText} for up to 7 days. Sign out of HRMS to disconnect.</p>
+      <p>Sign in to Lishnu HRMS in another tab first. ${choose ? `Work management: ${manageText}. Read-only: ${readText} in MeroJodi. Either choice lasts` : managing ? manageText : readText} for up to 7 days, also after you sign out of this browser. To disconnect sooner, open Account security in HRMS and sign out of ${name} connector.</p>
       <form method="post" action="${root}/authorize"><input type="hidden" name="ticket" value="${ticket}">
       ${buttons} <button name="decision" value="deny">Cancel</button></form>`);
   }));
@@ -97,9 +107,13 @@ export function routes(router, { redis, session, read, work, callback }) {
     next.searchParams.set('iss', origin);
     if (decision === 'allow' || (decision === 'manage' && c.choose)) {
       const managing = c.managing || decision === 'manage';
-      const user = await session(req.cookies.hrms_rt, managing);
-      if (!user) return res.status(403).send(`Sign in to Lishnu HRMS first, then reconnect from ${appName(c.redirect)}.`);
-      const code = await save('code', { ...c, managing, user: managing ? { ...user, work: true } : user, until: Date.now() + 7 * 86400000 }, 60);
+      const approver = await session(req.cookies.hrms_rt, managing).catch(err => {
+        if (err instanceof SessionEnded) return null;
+        throw err;
+      });
+      if (!approver) return res.status(403).send(`Sign in to Lishnu HRMS first, then reconnect from ${appName(c.redirect)}.`);
+      const user = await connect({ ...approver, name: `${appName(c.redirect)} connector`, ttlMs: LIFETIME_MS, req });
+      const code = await save('code', { ...c, managing, user: managing ? { ...user, work: true } : user, until: Date.now() + LIFETIME_MS }, 60);
       next.searchParams.set('code', code);
     } else next.searchParams.set('error', 'access_denied');
     return res.redirect(303, next.href);
@@ -114,6 +128,8 @@ export function routes(router, { redis, session, read, work, callback }) {
       c = await get('code', q.code, true);
       if (!c || digest(q.code_verifier) !== c.challenge || q.redirect_uri !== c.redirect) return invalid();
     } else if (q.grant_type === 'refresh_token') {
+      const held = await get('refresh', q.refresh_token);
+      if (!held || held.client !== q.client_id || !await signedIn(held.user)) return invalid();
       c = await get('refresh', q.refresh_token, true);
     } else return invalid();
     if (!c || c.client !== q.client_id || !redirects.includes(c.redirect)) return invalid();
@@ -133,9 +149,13 @@ export function routes(router, { redis, session, read, work, callback }) {
     if (req.get('origin') && ![origin, 'https://chatgpt.com', ...claude.map(u => new URL(u).origin)].includes(req.get('origin'))) return res.sendStatus(403);
     const token = /^Bearer ([\w-]{43})$/.exec(req.get('authorization') || '')?.[1];
     const user = await get('access', token);
-    if (!user || (user.work && !work)) return res.set('WWW-Authenticate', `Bearer resource_metadata="${metadata}", scope="${scope}"`).sendStatus(401);
+    if (!user || (user.work && !work)) return unauthorized(res);
     if (!req.is('application/json')) return res.sendStatus(415);
-    const reply = user.work ? await work(req, user) : await rpc(req.body, () => read(user));
+    let reply;
+    try { reply = user.work ? await work(req, user) : await rpc(req.body, () => read(user)); } catch (err) {
+      if (err instanceof SessionEnded) return unauthorized(res, 'error="invalid_token", error_description="Sign in to Lishnu HRMS and connect again", ');
+      throw err;
+    }
     return reply ? res.json(reply) : res.status(202).end();
   }));
   router.all('/api/v1/mcp', (_, res) => res.set('Allow', 'POST').sendStatus(405));
