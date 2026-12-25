@@ -242,6 +242,33 @@ tasksRouter.get('/team-summary', requirePermission('tasks:view'), asyncHandler(a
   return ok(res, out);
 }));
 
+/**
+ * What people wrote and finished on tasks since a moment, oldest first, for all tasks the caller may see.
+ * AI Office reads this once a minute for its team chat, instead of opening every task.
+ */
+const FEED_KINDS = ['COMMENT', 'STATUS', 'PROGRESS'];
+tasksRouter.get('/feed', requirePermission('tasks:view'), validate({ query: z.object({ after: z.string().datetime({ offset: true }), limit: z.coerce.number().int().min(1).max(300).default(200) }).strict() }), asyncHandler(async (req, res) => {
+  const after = new Date(Math.max(Date.parse(req.query.after), Date.now() - 31 * 86_400_000));
+  const out = await req.tx(async (t) => {
+    const rows = await app.TaskActivity.findAll({
+      where: { kind: FEED_KINDS, createdAt: { [Op.gte]: after } }, include: [{ model: app.User, as: 'author', attributes: ['id', 'fullName', 'employeeId'] }],
+      order: [['createdAt', 'ASC'], ['id', 'ASC']], limit: req.query.limit, transaction: t,
+    });
+    const ids = [...new Set(rows.map((a) => a.taskId))];
+    const tasks = ids.length ? await app.Task.findAll({ where: { [Op.and]: [await visibleWhere(req, t), { id: ids }] }, include: include(), transaction: t }) : [];
+    const byId = new Map(tasks.map((k) => [k.id, k]));
+    return rows.filter((a) => byId.has(a.taskId)).map((a) => {
+      const k = byId.get(a.taskId);
+      return {
+        id: a.id, kind: a.kind, body: a.body, to: a.toValue, at: a.createdAt,
+        author: a.author ? { id: a.author.id, name: a.author.fullName, employeeId: a.author.employeeId } : null,
+        task: { id: k.id, key: label(k), title: k.title, status: k.status, assignee: { id: k.assigneeId, name: name(k.assignee) } },
+      };
+    });
+  });
+  return ok(res, out);
+}));
+
 /** My running timer, if any. */
 tasksRouter.get('/timer', requirePermission('tasks:view'), asyncHandler(async (req, res) => {
   const out = await req.tx((t) => presentTimer(t, req.auth.principal.employeeId));

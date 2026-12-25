@@ -67,6 +67,23 @@ describe('Team summary, project health and the morning email', () => {
     assert.match(text, /STUCK: MJ-5 \(Waiting for the design\)/);
   });
 
+  it('the feed lists comments and finished work since a moment, only for tasks the caller may see', async () => {
+    const since = new Date().toISOString();
+    const [mine] = (await owner.get(`/tasks?assigneeId=${yogesh.id}&status=TODO`)).body.data;
+    assert.equal((await owner.post(`/tasks/${mine.id}/comments`).send({ body: 'When will this be done?' })).status, 201);
+    await owner.patch(`/tasks/${mine.id}`).send({ status: 'DONE', note: 'Built and tested' });
+    const r = await owner.get(`/tasks/feed?after=${encodeURIComponent(since)}`);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(r.body.data.map((x) => [x.kind, x.body, x.to?.status ?? null, x.task.key, x.task.assignee.name]), [
+      ['COMMENT', 'When will this be done?', null, mine.key, 'Yogesh GC'], ['STATUS', 'Built and tested', 'DONE', mine.key, 'Yogesh GC']]);
+    assert.ok(r.body.data[0].author.name);
+    assert.deepEqual((await owner.get(`/tasks/feed?after=${encodeURIComponent(new Date(Date.now() + 1000).toISOString())}`)).body.data, []);
+    assert.equal((await owner.get('/tasks/feed')).status, 422);
+    // Another company sees nothing of it.
+    const T2 = await makeTenant('othersum', 'BUSINESS'); const other = as('othersum', (await login('othersum', T2.ownerEmail)).token);
+    assert.deepEqual((await other.get(`/tasks/feed?after=${encodeURIComponent(since)}`)).body.data, []);
+  });
+
   it('emails the summary once to managers before the day starts', async () => {
     assert.equal((await tenantManagerSummaries(tenantId, at('10:30'))).sent, 0);
     assert.equal((await tenantManagerSummaries(tenantId, at('10:46'))).sent, 1);

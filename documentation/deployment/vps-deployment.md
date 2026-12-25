@@ -196,6 +196,8 @@ AI Office is a separate product that shows the team's work and files tasks here.
 
 It works on the running version, without a deploy. The code holds a password: paste it only into the AI Office setup. Run the script again for a new password; the old one stops working at once.
 
+Its team chat reads `GET /tasks/feed?after=<time>` once a minute (new comments and finished work on all tasks), and writes with `POST /tasks/:id/comments`.
+
 ## Disaster recovery (full restore onto a new server)
 
 1. Do steps 1–4 above on the new server: same `.env`, same `DATA_ENCRYPTION_KEY`, and `/etc/hrms/backup.passphrase` copied from your password manager.
