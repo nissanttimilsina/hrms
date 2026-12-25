@@ -186,6 +186,16 @@ IMAGE_TAG=<tag> ./infrastructure/vps/deploy.sh --no-build
 
 Migrations are additive, so older code runs against a newer schema. If a release ever needs a destructive migration, its notes will say so.
 
+## Account for AI Office
+
+AI Office is a separate product that shows the team's work and files tasks here. This makes its role, employee and login, and prints one code for its setup:
+
+```bash
+/opt/hrms/infrastructure/vps/ai-office-account.sh
+```
+
+It works on the running version, without a deploy. The code holds a password: paste it only into the AI Office setup. Run the script again for a new password; the old one stops working at once.
+
 ## Disaster recovery (full restore onto a new server)
 
 1. Do steps 1–4 above on the new server: same `.env`, same `DATA_ENCRYPTION_KEY`, and `/etc/hrms/backup.passphrase` copied from your password manager.

@@ -168,7 +168,7 @@ frontend/
   Dockerfile                   builds the three apps into one nginx image (ARG MARKETING_HOST etc.)
 infrastructure/
   docker/docker-compose.yml, .env.example, postgres/00-roles.sh
-  vps/ provision.sh (creates `hrms` user), issue-cert.sh, host-nginx.sh + host-nginx/hrms.conf.template, deploy.sh, backup.sh, restore-drill.sh, crontab
+  vps/ provision.sh (creates `hrms` user), issue-cert.sh, host-nginx.sh + host-nginx/hrms.conf.template, deploy.sh, backup.sh, restore-drill.sh, crontab, ai-office-account.sh (+ .mjs: role, employee and login for the AI Office product)
   deployment/ backup.sh, restore-verify.sh (used by CI)
 documentation/  HANDOVER.md (this), PROGRESS.md (release status), architecture/overview.md, database/schema.md, deployment/{deployment-guide,vps-deployment}.md
 .github/workflows/ci.yml       tests, builds, npm audit, nginx -t, images
